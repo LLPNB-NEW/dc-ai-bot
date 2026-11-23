@@ -102,30 +102,9 @@ export const COMMANDS: readonly DiscordCommandDefinition[] = [
     ],
   },
   {
-    name: 'persona',
-    type: 1,
-    description: '查看或设置本频道的人格与系统提示词',
-    options: [
-      { type: OPTION_TYPE_BOOLEAN, name: 'view', description: '只看当前生效的人格与系统提示词' },
-      { type: OPTION_TYPE_STRING, name: 'persona', description: '人格描述，留空表示不修改' },
-      { type: OPTION_TYPE_STRING, name: 'system', description: '系统提示词，可用 {{user_name}} 等变量' },
-    ],
-  },
-  {
-    name: 'reset',
-    type: 1,
-    description: '清空本频道的会话记忆',
-  },
-  {
     name: 'help',
     type: 1,
     description: '查看命令用法',
-  },
-  {
-    name: 'summary',
-    type: 1,
-    description: '总结这个频道的长期记忆',
-    options: [{ type: OPTION_TYPE_BOOLEAN, name: 'view', description: '只看当前摘要，不重新总结' }],
   },
 ];
 
@@ -164,19 +143,11 @@ export function isModelViewRequest(options: CommandOptionMap): boolean {
   return readStringOption(options, 'provider') === undefined && readStringOption(options, 'model') === undefined;
 }
 
-export function isPersonaViewRequest(options: CommandOptionMap): boolean {
-  if (readBooleanOption(options, 'view') === true) return true;
-  return readStringOption(options, 'persona') === undefined && readStringOption(options, 'system') === undefined;
-}
-
-/** architecture §12：/model 只在 set 路径上要求 ManageGuild；/persona、/reset 全路径要求 */
+/** architecture §12：/model 只在 set 路径上要求 ManageGuild */
 export function requiresManageGuild(commandName: string, options: CommandOptionMap): boolean {
   switch (commandName) {
     case 'model':
       return !isModelViewRequest(options);
-    case 'persona':
-    case 'reset':
-      return true;
     default:
       return false;
   }

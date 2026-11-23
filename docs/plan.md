@@ -41,7 +41,7 @@
 - [ ] 三适配器请求线缆与 §7 一致（有测试断言 URL/headers/body）
 - [ ] 提示词三层优先级可测；未知模板变量保存被 400 拒
 - [ ] 密钥入库为密文，API 只回显 hint；未登录访问 /api/prompts → 401
-- [ ] 记忆按频道隔离，prune 生效；`/reset` 清空
+- [ ] 记忆按频道隔离；旧版 `/reset`（已在 `commands-prune-2` 移除）曾负责清空
 - [ ] fallback 链：主模型失败自动用备用模型并记录 attempts
 - [ ] `grep` 校验：`src/core` 无 `cloudflare:` / `node:` / `hono` / `react` 引用
 - [ ] README 含：本地起服务、6 个 secret 的填写、Discord 应用创建与 endpoints 配置、命令注册步骤

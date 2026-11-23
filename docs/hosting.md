@@ -9,9 +9,9 @@
 - 公网地址：**不绑弹性 IP**，用实例当前的动态 IP，靠 systemd 定时器把 A 记录跟住它（见 §14）；IP 变了最多 2 分钟自愈。
 - 数据：一个 SQLite 文件 `./data/dc-ai-bot.sqlite3`，没有别的状态（网关不落盘任何东西，重启即全新 IDENTIFY）。
 - 附属服务：`pg-relay`（Gemini playground 执行器接入层，独立 compose 项目 `/opt/pg-relay`）。
-- 门牌：`GATEWAY_BUILD = 'memory-unlimited-1'`（`src/workers/gateway/engine.ts:136`）。日志里看到
-  `[node] listening on :8787 db=... build=memory-unlimited-1` 与 `[gateway] node host started build=memory-unlimited-1` 才算这一版在跑
-  现版为 `memory-unlimited-1`：记忆注入不再有字数预算，全部累积记忆进 prompt；没有新迁移、总数仍 45。上一版 `reply-full-1`（Discord 当前轮引用全文），再上一版 `executor-control-1`。
+- 门牌：`GATEWAY_BUILD = 'commands-prune-2'`（`src/workers/gateway/engine.ts:136`）。日志里看到
+  `[node] listening on :8787 db=... build=commands-prune-2` 与 `[gateway] node host started build=commands-prune-2` 才算这一版在跑
+  现版为 `commands-prune-2`：Discord 斜杠命令只剩 `/chat` `/model` `/help`，`/persona`、`/summary`、`/reset` 均已删除；没有新迁移、总数仍 45。上一版 `commands-prune-1`（删除 persona/summary），再上一版 `memory-unlimited-1`（记忆全量注入）。
 
 ## 0 开工前必须知道的四件事
 
@@ -130,7 +130,7 @@ chmod 600 .env
 剩下的非 secret 项按默认即可：`PORT=8787`、`DB_PATH=/data/dc-ai-bot.sqlite3`、
 `SITE_ADDRESS=example.com`、`ACME_EMAIL=<你的邮箱>`（必填，邮箱留空会让 Caddyfile 的全局块解析失败）。
 
-**语音回复是可选功能**：现行（`memory-unlimited-1`）TTS / 音乐 / 音效 / 变声四个模型仍都可在「语音」页修改，空串回落内置默认；详细契约见 `docs/architecture.md` §90。
+**语音回复是可选功能**：现行（`commands-prune-2`）TTS / 音乐 / 音效 / 变声四个模型仍都可在「语音」页修改，空串回落内置默认；详细契约见 `docs/architecture.md` §90。
 
 > ⚠️ **`KEY_ENCRYPTION_SECRET` 必须与 Cloudflare 上现用的值逐字节一致**
 >
@@ -185,9 +185,9 @@ docker compose logs -f bot
 正常启动依次出现（顺序固定）：
 
 ```text
-[node] 迁移检查完成 applied=44 skipped=0
-[node] listening on :8787 db=/data/dc-ai-bot.sqlite3 build=memory-unlimited-1 web=/app/dist/web/
-[gateway] node host started build=memory-unlimited-1
+[node] 迁移检查完成 applied=0 skipped=45
+[node] listening on :8787 db=/data/dc-ai-bot.sqlite3 build=commands-prune-2 web=/app/dist/web/
+[gateway] node host started build=commands-prune-2
 [gateway] IDENTIFY intents=37376 → wss://gateway.discord.gg/?v=10&encoding=json
 gateway HELLO heartbeat_interval=41250ms → IDENTIFY(op2) intents=37376
 ```
@@ -208,7 +208,7 @@ gateway HELLO heartbeat_interval=41250ms → IDENTIFY(op2) intents=37376
 - `0041_voice_quote_only.sql` 给 `voice_settings` 加 `quote_only INTEGER NOT NULL DEFAULT 1`（1 = 只念引号台词，默认；0 = 整段照念，旧库不回填），见 `docs/architecture.md` §88。
 - `0040_summary_model.sql` 建单行表 `summary_model`（`id INTEGER PRIMARY KEY CHECK (id = 1)` 加 `provider` / `model` / `updated_at`），存摘要与补记要用的全局模型；没有配置行时摘要走聊天路由，见 `docs/architecture.md` §86。
 - `0039_message_platform.sql` 给 `messages` 加 `platform` / `platform_kind`（TEXT NOT NULL DEFAULT ''）：老行空串表示没记录，摘要不补猜；新行由 QQ / Discord 入口写入平台，见 `docs/architecture.md` §85。
-- 现版标记是 `build=memory-unlimited-1`；上一版 `reply-full-1`，再上一版 `executor-control-1`；迁移总数 45（`0045_qq_quote_index.sql` 已应用）。
+- 现版标记是 `build=commands-prune-2`；上一版 `commands-prune-1`，再上一版 `memory-unlimited-1`；迁移总数 45（`0045_qq_quote_index.sql` 已应用）。
 - **用 Windows 侧的 `git archive` 打包上传时，必须先 `git -c core.autocrlf=false archive`**：`core.autocrlf=true` 的检出会让 archive 把 LF 翻成 CRLF，`*.sh` 的 shebang 变成 `#!/usr/bin/env bash\r`，systemd 启动报 `env: $'bash\r': No such file or directory`（退出码 127），脚本一行都不执行、请求文件也不会被消费。仓库根的 `.gitattributes` 已把 `*.sh`/`*.service`/`*.timer` 钉成 `eol=lf`。
 
 **健康检查**：`bot` 的 8787 只在 compose 网络里，**没有发布到宿主机**，所以 `curl http://127.0.0.1:8787`
@@ -391,10 +391,10 @@ https://example.com/interactions
 ```bash
 docker compose logs --tail=50 bot | grep -E '\[node\]|\[gateway\]'
 #   [gateway] IDENTIFY ...          连上了
-#   [gateway] node host started build=memory-unlimited-1   心跳在跳、门牌是这一版
+#   [gateway] node host started build=commands-prune-2   心跳在跳、门牌是这一版
 ```
 
-然后在 Discord 里：发一条普通消息（应回复）、跑一次 `/summary`（HTTP 入口通）、
+然后在 Discord 里：发一条普通消息（应回复）、跑一次 `/model view:true` 或 `/help`（HTTP 入口通）、
 贴一个表情（网关事件通）。三样都通即切换完成。
 
 ---

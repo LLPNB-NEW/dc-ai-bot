@@ -1,5 +1,4 @@
 import type {
-  PromptRepository,
   ReplySettingsStore,
   RouteRepository,
   TtsSettingsStore,
@@ -7,15 +6,10 @@ import type {
   VoiceSettingsStore,
 } from '../../core/ports';
 import type {
-  ChannelKey,
-  ConversationSummary,
-  PromptConfig,
-  PromptSegment,
   ProviderId,
   RouteConfig,
   Scope,
   ScopedKey,
-  SummaryOutcome,
   TtsDialect,
   TurnContext,
   VoiceSettingsConfig,
@@ -30,10 +24,8 @@ import {
   findCommand,
   hasManageGuildPermission,
   isModelViewRequest,
-  isPersonaViewRequest,
   isProviderId,
   parseCommandOptions,
-  readBooleanOption,
   readStringOption,
   requiresManageGuild,
   type CommandOptionMap,
@@ -48,8 +40,7 @@ import { readRevealSteps } from '../../core/chat/reply-view';
 import { VOICE_MODE_ON_REQUEST, readVoiceSettings } from '../../core/voice/settings';
 import { isJudgeConfigured, resolveStylePrompt, type TtsStyleJudgeConfig } from '../../core/voice/style';
 import { createUnconfiguredTts, type TtsPort } from '../../core/voice/tts';
-import { formatDayMinute } from '../../core/chat/stamp';
-import { SYSTEM_CLOCK, TRUNCATION_SUFFIX, clampForDiscord, createProgressiveEditor, type Clock } from './editor';
+import { SYSTEM_CLOCK, TRUNCATION_SUFFIX, createProgressiveEditor, type Clock } from './editor';
 import { mentionPrefix, withMention } from './mention';
 
 // §29：渐进编辑的节流与预算规则提到 ./editor.ts 共用（@ 路径也用它）
@@ -74,7 +65,6 @@ export interface InteractionHandlerDeps {
   botName?: string;
   chat: ChatRunner;
   routes: RouteRepository;
-  prompts: PromptRepository;
   /** §38：假流式切片次数的三层配置；不装配就按编辑器默认值走 */
   replySettings?: ReplySettingsStore;
   /** 语音回复的三层配置；不装配就当作没配（不念） */
@@ -142,11 +132,6 @@ const HELP_TEXT = [
   '/chat prompt:<内容> — 与模型对话（所有人）',
   '/model view:true — 查看本频道当前模型（所有人）',
   '/model provider:<供应商> model:<模型名> — 设置本频道模型（需管理服务器）',
-  '/persona — 查看本频道提示词（需管理服务器）',
-  '/persona persona:<人格> system:<基本设定> — 写入本频道提示词的两个固定段（需管理服务器）',
-  '/reset — 清空本频道会话记忆（需管理服务器）',
-  '/summary — 把本频道还没总结的对话合并进长期记忆（所有人）',
-  '/summary view:true — 只看当前长期记忆摘要，不重新总结（所有人）',
   '/help — 显示本说明（所有人）',
   '提示：用「回复」引用某条消息时我能看懂引用的是哪句；我也可能在你那条消息上贴个表情（斜杠命令不贴）。',
 ].join('\n');
@@ -179,17 +164,6 @@ async function resolveFirstRoute(
   return null;
 }
 
-async function resolveFirstPrompt(
-  prompts: PromptRepository,
-  chain: ScopedKey[],
-): Promise<{ cfg: PromptConfig; scope: Scope } | null> {
-  for (const key of chain) {
-    const cfg = await prompts.get(key);
-    if (cfg) return { cfg, scope: key.scope };
-  }
-  return null;
-}
-
 function formatRouteView(found: { cfg: RouteConfig; scope: Scope } | null): string {
   if (!found) {
     return '本频道还没有配置模型路由。用法：/model provider:openai-compat model:gpt-4o-mini（也可在 Web 后台「路由」页配置）';
@@ -198,32 +172,6 @@ function formatRouteView(found: { cfg: RouteConfig; scope: Scope } | null): stri
   lines.push('主模型：' + found.cfg.primary.provider + ' / ' + found.cfg.primary.model);
   if (found.cfg.fallbacks.length > 0) {
     lines.push('备用：' + found.cfg.fallbacks.map((f) => f.provider + ' / ' + f.model).join('、'));
-  }
-  return lines.join('\n');
-}
-
-const NO_PROMPT_VIEW =
-  '本频道还没有自定义提示词，当前使用内置默认。用法：/persona persona:温柔助手 system:你是一位{{user_name}}的助手';
-
-/** 段正文在 Discord 里只露头 120 字：一条消息 2000 字上限，段可以很长 */
-const PROMPT_VIEW_CONTENT_MAX = 120;
-
-function formatPromptSegment(segment: PromptSegment): string {
-  // role='user' 的段不进 system，没有前后置之分，角标不写 placement
-  const badge = segment.role === 'user' ? 'user' : 'system/' + (segment.placement === 'after' ? '后置' : '前置');
-  const state = segment.enabled ? '启用' : '已停用';
-  const content =
-    segment.content.length > PROMPT_VIEW_CONTENT_MAX
-      ? segment.content.slice(0, PROMPT_VIEW_CONTENT_MAX) + '…'
-      : segment.content;
-  return '· ' + segment.name + '［' + badge + '］' + state + '：' + content;
-}
-
-function formatPromptView(found: { cfg: PromptConfig; scope: Scope } | null): string {
-  if (found === null || found.cfg.segments.length === 0) return NO_PROMPT_VIEW;
-  const lines = ['当前提示词（来源：' + scopeLabel(found.scope) + '）'];
-  for (const segment of [...found.cfg.segments].sort((left, right) => left.position - right.position)) {
-    lines.push(formatPromptSegment(segment));
   }
   return lines.join('\n');
 }
@@ -274,62 +222,6 @@ async function handleModelSet(
   };
   await runtime.deps.routes.put(channelKey, next);
   return '已设置本频道模型：' + provider + ' / ' + model;
-}
-
-/** /persona 写进库的两段固定 id：命令执行多次只改内容，不会一段段越堆越多 */
-const SLASH_PERSONA_SEGMENT_ID = 'slash-persona';
-const SLASH_MAIN_SEGMENT_ID = 'slash-main';
-
-/** 按 id 更新段的正文；没有同 id 段就追加一段新的 system/前置段（position 由调用方统一重排） */
-function upsertSlashSegment(segments: PromptSegment[], id: string, name: string, content: string): void {
-  const found = segments.find((segment) => segment.id === id);
-  if (found !== undefined) {
-    found.content = content;
-    return;
-  }
-  segments.push({ id, name, role: 'system', content, enabled: true, placement: 'before', position: segments.length });
-}
-
-async function handlePersonaSet(
-  runtime: HandlerRuntime,
-  interaction: DiscordInteraction,
-  options: CommandOptionMap,
-): Promise<string> {
-  const channelId = interaction.channel_id ?? '';
-  if (!channelId) return '这个命令只能在服务器频道里使用。';
-
-  const personaRaw = readStringOption(options, 'persona');
-  const systemRaw = readStringOption(options, 'system');
-  const effective = await resolveFirstPrompt(runtime.deps.prompts, scopeChain(interaction));
-  // 两个参数都没给 = 只想看（与 /model 一致），别为了看一次就把继承来的段抄成频道自己的行
-  if (personaRaw === undefined && systemRaw === undefined) return formatPromptView(effective);
-
-  const channelKey: ScopedKey = { scope: 'channel', scopeId: channelId };
-  const existing = await runtime.deps.prompts.get(channelKey);
-  // 频道没有自己的行时以继承层为底复制一份再改：整组覆盖会把继承的其它段一起丢掉
-  const base = existing ?? effective?.cfg ?? null;
-  const segments = (base?.segments ?? []).map((segment) => ({ ...segment }));
-
-  const changed: string[] = [];
-  if (personaRaw !== undefined) {
-    upsertSlashSegment(segments, SLASH_PERSONA_SEGMENT_ID, '人格', personaRaw);
-    changed.push('人格');
-  }
-  if (systemRaw !== undefined) {
-    upsertSlashSegment(segments, SLASH_MAIN_SEGMENT_ID, '基本设定', systemRaw);
-    changed.push('基本设定');
-  }
-  // position 重排成 0..n-1：改过 / 删过之后不留空洞
-  segments.forEach((segment, index) => {
-    segment.position = index;
-  });
-
-  const next: PromptConfig = { segments };
-  if (base?.temperature !== undefined) next.temperature = base.temperature;
-  if (base?.maxTokens !== undefined) next.maxTokens = base.maxTokens;
-
-  await runtime.deps.prompts.put(channelKey, next);
-  return '已更新本频道的' + changed.join('与') + '。';
 }
 
 function buildTurnContext(runtime: HandlerRuntime, interaction: DiscordInteraction, userText: string): TurnContext {
@@ -505,72 +397,6 @@ async function runChat(
   }
 }
 
-/** §17.5 的四种文案之一二：成功带条数与模型；null 说明游标已追平，没有未总结内容 */
-function formatSummaryOutcome(outcome: SummaryOutcome | null): string {
-  if (outcome === null) return '这个频道还没有可总结的内容';
-  return (
-    '已总结 ' + String(outcome.summarizedMessages) + ' 条消息（模型 ' + outcome.model + '）\n\n' + outcome.summary
-  );
-}
-
-/** view:true 路径：只回显游标与摘要，不带条数（这一路根本没调模型） */
-function formatSummaryView(found: ConversationSummary | null): string {
-  if (found === null) return '这个频道还没有摘要';
-  return (
-    '当前长期记忆摘要（更新于 ' +
-    (formatDayMinute(found.updatedAt) || found.updatedAt) +
-    '，已覆盖到消息 #' +
-    String(found.coveredUntilId) +
-    '）\n\n' +
-    found.summary
-  );
-}
-
-/** 与 describeChatError 同一套中文口径：摘要失败也要说清下一步能做什么 */
-function describeSummaryError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  if (message.includes('NO_ROUTE_CONFIGURED')) {
-    return '总结失败：本频道还没有配置模型路由。请到 Web 后台「路由」页添加一条路由，或用 /model provider:<供应商> model:<模型名> 设置本频道模型，然后再试。';
-  }
-  if (message.includes('ALL_PROVIDERS_FAILED')) {
-    return '总结失败：所有模型都调用失败，请到 Web 后台检查 Key 与模型名。';
-  }
-  if (message.includes('SUMMARY_EMPTY')) {
-    return '总结失败：模型返回了空摘要，请重试或换一个模型。';
-  }
-  return '总结失败：' + message;
-}
-
-/**
- * 摘要要跑一次完整的模型调用，远超 Discord 的 3 秒预算，所以 ACK 之后单独跑这一路。
- * 任何结果（含异常）都靠编辑原消息兜住：这条路径上没有第二次机会，静默就等于用户看不到结果。
- */
-async function runSummary(
-  runtime: HandlerRuntime,
-  rest: DiscordRestClient,
-  key: ChannelKey,
-  viewOnly: boolean,
-): Promise<void> {
-  let text: string;
-  if (key.channelId === '') {
-    text = '这个命令需要频道上下文，请在服务器频道里使用。';
-  } else {
-    try {
-      text = viewOnly
-        ? formatSummaryView(await runtime.deps.chat.getSummary(key))
-        : formatSummaryOutcome(await runtime.deps.chat.summarize(key));
-    } catch (error) {
-      runtime.log('discord 总结失败', error);
-      text = describeSummaryError(error);
-    }
-  }
-  try {
-    await rest.editOriginalMessage(clampForDiscord(text, runtime.limits.maxChars));
-  } catch (error) {
-    runtime.log('discord 总结结果编辑失败', error);
-  }
-}
-
 function createRuntime(deps: InteractionHandlerDeps): HandlerRuntime {
   return {
     deps,
@@ -649,36 +475,6 @@ export function createInteractionHandler(deps: InteractionHandlerDeps): Interact
           return jsonResponse(privateMessage(formatRouteView(found)));
         }
         return jsonResponse(privateMessage(await handleModelSet(runtime, interaction, options)));
-      }
-      case 'persona': {
-        if (isPersonaViewRequest(options)) {
-          const found = await resolveFirstPrompt(deps.prompts, scopeChain(interaction));
-          return jsonResponse(privateMessage(formatPromptView(found)));
-        }
-        return jsonResponse(privateMessage(await handlePersonaSet(runtime, interaction, options)));
-      }
-      case 'reset': {
-        await deps.chat.reset({
-          guildId: interaction.guild_id ?? '',
-          channelId: interaction.channel_id ?? '',
-        });
-        return jsonResponse(privateMessage('已清空本频道的对话记录与长期记忆摘要。'));
-      }
-      case 'summary': {
-        const token = interaction.token;
-        if (!token) return jsonResponse(ephemeralMessage('交互缺少 token，无法回复。'));
-        const rest = createDiscordRestClient({
-          applicationId: interaction.application_id || deps.applicationId,
-          interactionToken: token,
-          botToken: deps.botToken,
-          apiBase: deps.apiBase,
-          fetch: deps.fetch,
-        });
-        const key: ChannelKey = { guildId: interaction.guild_id ?? '', channelId: interaction.channel_id ?? '' };
-        const viewOnly = readBooleanOption(options, 'view') === true;
-        // 与 /chat 同一条路径：先 ACK 再用 waitUntil 跑模型，否则 3 秒内必超时
-        ctx.waitUntil(runSummary(runtime, rest, key, viewOnly));
-        return jsonResponse(deferredResponse());
       }
       case 'help':
       default:

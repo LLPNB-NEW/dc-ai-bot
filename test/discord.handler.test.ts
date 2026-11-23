@@ -183,7 +183,6 @@ function turnResult(text: string, reactions: ReactionRequest[] = []): TurnResult
 interface ChatSpy {
   chat: ChatRunner;
   contexts: TurnContext[];
-  resets: Array<{ guildId: string; channelId: string }>;
 }
 
 function createChat(
@@ -193,18 +192,13 @@ function createChat(
   ) => Promise<TurnResult>,
 ): ChatSpy {
   const contexts: TurnContext[] = [];
-  const resets: Array<{ guildId: string; channelId: string }> = [];
   return {
     contexts,
-    resets,
     chat: {
       async run(ctx, events) {
         contexts.push(ctx);
         // 显式 await：workerd 里 async 函数直接 return 一个已 reject 的 promise 会被记成 unhandled
         return await behaviour(ctx, events);
-      },
-      async reset(key) {
-        resets.push(key);
       },
       // ChatRunner 的 §17.5 扩展：本文件只测 /chat 与命令装配，这两条保持空实现
       async summarize() {
@@ -226,7 +220,6 @@ function makeHandler(chat: ChatRunner, clock: FakeClock = createFakeClock(), ext
     botToken: 'bot-token',
     chat,
     routes: repos.routes,
-    prompts: repos.prompts,
     fetch: recorder.fetch,
     apiBase: API_BASE,
     clock,
@@ -477,132 +470,6 @@ describe('权限与管理命令', () => {
     expect(body.data.content).toContain('/model');
   });
 
-  it('/persona set 无权限 → ephemeral 拒绝', async () => {
-    const { handler } = makeHandler(createChat(async () => turnResult('不应调用')).chat);
-    const { ctx } = createContext();
-
-    const response = await handler(
-      await signedRequest(
-        commandPayload('persona', [{ name: 'persona', type: 3, value: '温柔助手' }], { permissionBits: NO_BITS }),
-      ),
-      ctx,
-    );
-    const body = (await response.json()) as { type: number; data: { content: string; flags: number } };
-    expect(body.data.flags).toBe(64);
-  });
-
-  it('/persona set 有权限 → 写入本频道提示词的两个固定段', async () => {
-    const { handler, repos } = makeHandler(createChat(async () => turnResult('不应调用')).chat);
-    const { ctx } = createContext();
-
-    const response = await handler(
-      await signedRequest(
-        commandPayload(
-          'persona',
-          [
-            { name: 'persona', type: 3, value: '温柔助手' },
-            { name: 'system', type: 3, value: '你是 {{user_name}} 的助手' },
-          ],
-          { permissionBits: ADMIN_BITS },
-        ),
-      ),
-      ctx,
-    );
-    const body = (await response.json()) as { type: number; data: { content: string } };
-    expect(body.data.content).toBe('已更新本频道的人格与基本设定。');
-
-    const stored = await repos.prompts.get({ scope: 'channel', scopeId: CHANNEL_ID });
-    expect(stored?.segments).toEqual([
-      { id: 'slash-persona', name: '人格', role: 'system', content: '温柔助手', enabled: true, placement: 'before', position: 0 },
-      { id: 'slash-main', name: '基本设定', role: 'system', content: '你是 {{user_name}} 的助手', enabled: true, placement: 'before', position: 1 },
-    ]);
-  });
-
-  it('/persona set 在频道没有自己的行时以继承层为底复制，再改固定段', async () => {
-    const { handler, repos } = makeHandler(createChat(async () => turnResult('不应调用')).chat);
-    const { ctx } = createContext();
-    await repos.prompts.put({ scope: 'guild', scopeId: GUILD_ID }, {
-      segments: [
-        { id: 'guild-main', name: '基本设定', role: 'system', content: '公会提示词', enabled: true, placement: 'before', position: 0 },
-        { id: 'guild-extra', name: '补充', role: 'user', content: '只回一句话', enabled: true, placement: 'before', position: 1 },
-      ],
-      temperature: 0.4,
-      maxTokens: 256,
-    });
-
-    await handler(
-      await signedRequest(
-        commandPayload('persona', [{ name: 'persona', type: 3, value: '温柔助手' }], { permissionBits: ADMIN_BITS }),
-      ),
-      ctx,
-    );
-
-    const stored = await repos.prompts.get({ scope: 'channel', scopeId: CHANNEL_ID });
-    expect(stored).toEqual({
-      segments: [
-        { id: 'guild-main', name: '基本设定', role: 'system', content: '公会提示词', enabled: true, placement: 'before', position: 0 },
-        { id: 'guild-extra', name: '补充', role: 'user', content: '只回一句话', enabled: true, placement: 'before', position: 1 },
-        { id: 'slash-persona', name: '人格', role: 'system', content: '温柔助手', enabled: true, placement: 'before', position: 2 },
-      ],
-      temperature: 0.4,
-      maxTokens: 256,
-    });
-  });
-
-  it('/persona 不带参数 → 返回当前提示词视图，不写库', async () => {
-    const { handler, repos } = makeHandler(createChat(async () => turnResult('不应调用')).chat);
-    const { ctx } = createContext();
-
-    const empty = await handler(await signedRequest(commandPayload('persona', [], { permissionBits: ADMIN_BITS })), ctx);
-    const emptyBody = (await empty.json()) as { type: number; data: { content: string } };
-    expect(emptyBody.type).toBe(4);
-    expect(emptyBody.data.content).toBe(
-      '本频道还没有自定义提示词，当前使用内置默认。用法：/persona persona:温柔助手 system:你是一位{{user_name}}的助手',
-    );
-
-    await repos.prompts.put({ scope: 'guild', scopeId: GUILD_ID }, {
-      segments: [
-        { id: 'long', name: '基本设定', role: 'system', content: '长'.repeat(130) + '月', enabled: true, placement: 'before', position: 0 },
-        { id: 'tail', name: '后置', role: 'system', content: '收尾', enabled: false, placement: 'after', position: 1 },
-        { id: 'claim', name: '指令', role: 'user', content: '简短', enabled: true, placement: 'before', position: 2 },
-      ],
-    });
-
-    const response = await handler(await signedRequest(commandPayload('persona', [], { permissionBits: ADMIN_BITS })), ctx);
-    const body = (await response.json()) as { type: number; data: { content: string } };
-    expect(body.type).toBe(4);
-    expect(body.data.content).toBe(
-      [
-        '当前提示词（来源：服务器）',
-        '· 基本设定［system/前置］启用：' + '长'.repeat(120) + '…',
-        '· 后置［system/后置］已停用：收尾',
-        '· 指令［user］启用：简短',
-      ].join('\n'),
-    );
-    expect(await repos.prompts.get({ scope: 'channel', scopeId: CHANNEL_ID })).toBeNull();
-  });
-
-  it('/reset 有权限 → 调 ChatRunner.reset；无权限 → 拒绝', async () => {
-    const spy = createChat(async () => turnResult('不应调用'));
-    const { handler } = makeHandler(spy.chat);
-
-    const denied = await handler(
-      await signedRequest(commandPayload('reset', [], { permissionBits: NO_BITS })),
-      createContext().ctx,
-    );
-    expect(((await denied.json()) as { data: { flags: number } }).data.flags).toBe(64);
-    expect(spy.resets).toHaveLength(0);
-
-    const allowed = await handler(
-      await signedRequest(commandPayload('reset', [], { permissionBits: ADMIN_BITS })),
-      createContext().ctx,
-    );
-    const body = (await allowed.json()) as { type: number; data: { content: string } };
-    expect(body.type).toBe(4);
-    expect(body.data.content).toContain('记忆');
-    expect(spy.resets).toEqual([{ guildId: GUILD_ID, channelId: CHANNEL_ID }]);
-  });
-
   it('/help 返回中文用法说明', async () => {
     const { handler } = makeHandler(createChat(async () => turnResult('不应调用')).chat);
     const { ctx } = createContext();
@@ -612,9 +479,8 @@ describe('权限与管理命令', () => {
     expect(body.type).toBe(4);
     expect(body.data.content).toContain('/chat');
     expect(body.data.content).toContain('/model');
-    expect(body.data.content).toContain('/persona');
-    expect(body.data.content).toContain('/reset');
     expect(body.data.content).toContain('/help');
+    expect(body.data.content).not.toContain('/reset');
   });
 
   it('未知命令 → ephemeral 提示', async () => {
@@ -637,18 +503,6 @@ describe('权限与管理命令', () => {
     expect(body.data.flags).toBe(64);
     expect(body.data.content).toContain('prompt');
     expect(pending).toHaveLength(0);
-  });
-
-  it('记忆按频道隔离：不同 channelId 的 /reset 只清自己那条', async () => {
-    const spy = createChat(async () => turnResult('不应调用'));
-    const { handler } = makeHandler(spy.chat);
-
-    await handler(
-      await signedRequest(commandPayload('reset', [], { permissionBits: ADMIN_BITS, channelId: OTHER_CHANNEL_ID })),
-      createContext().ctx,
-    );
-
-    expect(spy.resets).toEqual([{ guildId: GUILD_ID, channelId: OTHER_CHANNEL_ID }]);
   });
 });
 describe('服务器昵称（§64）', () => {

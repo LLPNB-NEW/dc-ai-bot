@@ -228,7 +228,6 @@ async function handleInteraction(request: Request, env: Env, ctx: ExecutionConte
     botName: BOT_NAME,
     chat,
     routes: data.routes,
-    prompts: data.prompts,
     // §38：渐进取片次数（global / guild / channel 三层），斜杠命令路径也按频道解析
     replySettings: data.replySettings,
     // §voice：语音开关同样三层；TTS 配置每次合成现读后台那一行

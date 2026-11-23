@@ -186,7 +186,7 @@ npx wrangler tail --status error         # 只看 5xx
 | Secrets | 6 个：`KEY_ENCRYPTION_SECRET`、`ADMIN_PASSWORD`、`SESSION_SECRET`、`DISCORD_PUBLIC_KEY`、`DISCORD_APPLICATION_ID`、`DISCORD_BOT_TOKEN` |
 | Discord 应用 | 示例机器人 / `<ID-7>` |
 | 交互端点 | `PATCH /applications/@me` 写入 `https://dc-ai-bot.<subdomain>.workers.dev/interactions`（Discord 侧校验 PING 通过，HTTP 200） |
-| 斜杠命令 | 已注册 5 条（`/chat` `/model` `/persona` `/reset` `/help`） |
+| 斜杠命令 | 已注册 3 条（`/chat` `/model` `/help`） |
 
 ### 部署时踩到并已处理的坑
 
@@ -425,25 +425,26 @@ npx wrangler tail dc-ai-bot --format json   # 前台跑，另一窗口看；重�
 | 生成 | 复用当前生效路由（channel > guild > global）的 primary，失败按 fallbacks 换下一个；非流式调用 |
 | 上限 | 写侧与注入侧都**没有上限**：提示词不要求字数，落库不截断（`normalizeSummary` 只 trim、剥围栏），注入也不裁剪。模型写多长就存多长、存多少就注入多少。代价是记忆越长每轮 prompt 越贵，极端长可能超出模型上下文窗口、由上游报错 |
 | 进上下文 | 累积记忆**全部段**按旧→新拼进本轮 user 消息最前面（最近 50 条原文同时注入，重复是刻意的）；库里没有摘要时该段不出现。**每段自带段头** `【记忆段】（覆盖 10-25 22:40 ~ 10-26 14:30，最后一句约在 10-26 下午两点半）`——括号里是被总结那些消息的落库时刻（取用户发言的时刻，不是总结的时刻），只有一头时写「覆盖到 …」，两头都不知道就只留 `【记忆段】`；段内永远旧→新，不再丢老段（详见 `docs/architecture.md` §27、§31.3、§93） |
-| 重置 | `/reset` 同时清空本频道的消息与**整段长期记忆**（累积记忆从 0 重来），频道里回「已清空本频道的对话记录与长期记忆摘要。」 |
+| 重置 | 旧版 `/reset` 会同时清空本频道的消息与**整段长期记忆**；该命令已在 `commands-prune-2` 移除（architecture §95）。核心 `ChatService.reset` 仍保留，但当前没有 Discord 触发入口 |
 
 ### 14.1 手动入口
 
-| 命令 | 作用 |
-| --- | --- |
-| `/summary` | 立刻把本频道**全部**还没总结的消息总结一次，回帖「已总结 N 条消息（模型 X）」+ 摘要正文 |
-| `/summary view:true` | 只看当前摘要与游标，不调模型、不改库 |
+Discord 的 `/summary` 斜杠命令已在 `commands-prune-1` 移除（architecture §94），现行手动入口是后台「摘要」页：
 
-两条都是**先 ACK（`type:5`）再 PATCH** 原消息，与 `/chat` 同一条路径：结果和异常都编辑进同一条回复。
-没有可总结内容时回「这个频道还没有可总结的内容」；`view` 且从未总结过时回「这个频道还没有摘要」。
-`NO_ROUTE_CONFIGURED` / `ALL_PROVIDERS_FAILED` / `SUMMARY_EMPTY` 这三种最常见原因已翻成中文可操作提示。
+| 入口 | 作用 |
+| --- | --- |
+| 「重新总结」 | 立刻把本频道**全部**还没总结的消息总结一次，页面显示「已总结 N 条消息（模型 X）」+ 摘要正文 |
+| 「只读查看当前摘要」 | 只看当前摘要与游标，不调模型、不改库 |
+
+没有可总结内容时提示「这个频道还没有可总结的内容」；从未总结过时提示「这个频道还没有摘要」。
+`NO_ROUTE_CONFIGURED` / `ALL_PROVIDERS_FAILED` / `SUMMARY_EMPTY` 这三种最常见原因仍会翻成中文可操作提示。
 
 ### 14.2 空 @ 不污染记忆
 
 只 @ 了 bot、正文是空的回合，交给模型的是一句事实标记「（对方只 @ 了你，没有写正文）」，
 不再替用户编一句问话——她回什么由她自己判断。落库的就是这句标记本身（不再另设占位原文，
 `TurnContext.storedUserText` 只留给「提示里的话与用户真说了什么不一致」的其它场合）：
-注入的原文与手动 `/summary` 读到的都是这一句，不会出现「用户说了某句他从没说过的话」这种失真记录。
+注入的原文与后台「摘要」页读到的都是这一句，不会出现「用户说了某句他从没说过的话」这种失真记录。
 
 ### 14.3 迁移（先迁移，再部署）
 
@@ -451,8 +452,8 @@ npx wrangler tail dc-ai-bot --format json   # 前台跑，另一窗口看；重�
 npx wrangler d1 migrations apply dc-ai-bot --remote
 ```
 
-漏这一步的表现：`/chat` 与普通回复照常工作（自动摘要失败被吞掉，只打日志），手动 `/summary` 回
-`D1_ERROR: no such table: conversation_summaries`（频道里看到的是回帖「总结失败：…」）；自动摘要则按
+漏这一步的表现：`/chat` 与普通回复照常工作（自动摘要失败被吞掉，只打日志），后台「重新总结」会因缺表失败
+（页面显示「总结失败：…」，原始错误是 `D1_ERROR: no such table: conversation_summaries`）；自动摘要则按
 「`[chat] 读取摘要失败，按无摘要继续：…`」或「`[chat] 自动摘要失败：…`」出现在日志里。
 
 ### 14.4 失败与观测
@@ -465,9 +466,9 @@ npx wrangler d1 migrations apply dc-ai-bot --remote
   `[chat] 自动摘要完成 covered=<id> msgs=<n> len=<n>`（后台摘要成功：游标、条数、摘要长度）、
   `[chat] 自动摘要失败：`（后台摘要落库/生成失败，已吞掉）、
   `[chat] 自动摘要触发失败（不影响回复）：`（触发环节就抛了，回复照旧）、
-  `[chat] 读取摘要失败，按无摘要继续：`（注入前读摘要失败，本轮按无摘要跑）、`discord 总结失败` /
-  `discord 总结结果编辑失败`（手动 `/summary`，后者多半是 bot 少了权限）。
-- 手动 `/summary` 的失败一定会回帖；自动摘要的失败只进日志，所以「为什么没有摘要」要查上面四条 `[chat] 自动摘要` /
+  `[chat] 读取摘要失败，按无摘要继续：`（注入前读摘要失败，本轮按无摘要跑）、
+  `discord 聊天回复编辑失败`（`/chat` 或 @ 回复的 PATCH 失败，多半是 bot 少了权限）。
+- 后台「重新总结」的失败显示在页面上；自动摘要的失败只进日志，所以「为什么没有摘要」要查上面四条 `[chat] 自动摘要` /
   `读取摘要` 关键字，注入量的对照看 `history=<n>` 与 `summaryLen=<n>`。
 - 频道记忆（未 @ 的人类发言也落库）：成功打 `[gateway] 记录消息（not-addressed）guild=… channel=…`（只有 id 与量纲，
   不含正文）；缺绑定时打 `[gateway] 缺少 DB / KEY_ENCRYPTION_SECRET 绑定，无法记录频道消息`；
@@ -509,7 +510,7 @@ npx wrangler d1 migrations apply dc-ai-bot --remote
 | 解析 | 网关读 `referenced_message` 的 id / 作者名 / 作者 id / 全文（`src/workers/gateway/message.ts`）；四个字段各自独立退化，缺一个不会拼出 `undefined` |
 | 记忆行 | user 行末尾补 ` ↳ 回复 名字(id)：「原文」`（`replySuffix` 在 `src/core/chat/react.ts`，拼行在 `src/core/chat/line.ts`）；历史行只放前 40 字，当前这一轮要回答的那条放全文（最多 2000 字）；超限补 `…`，原文空白则整段省略引文，名字与 id 都没有时退化成「回复一条更早的消息」 |
 | 只挂用户行 | assistant 行永远不带 `replyTo`：模型自己的发言不成链，历史里也不会出现「回复自己」 |
-| 存全文 | 库里 `reply_to_content` 存被回复消息的全文，截断只发生在提示词侧：历史行 40 字、当前轮最多 2000 字；`/summary` 与人工排查看到的都是全文 |
+| 存全文 | 库里 `reply_to_content` 存被回复消息的全文，截断只发生在提示词侧：历史行 40 字、当前轮最多 2000 字；后台摘要页与人工排查看到的都是全文 |
 | 表情清单 | 网关把该服务器的自定义表情放进 `TurnContext.customEmojis`，core 在 system 末尾补一段【可用自定义表情】（`renderEmojiBlock`，最多列 40 个 `:名字:`）；每个服务器内存缓存 10 分钟（`EMOJI_CACHE_TTL_MS`） |
 | 教它怎么用 | system 里恒定有一段【表情】（`renderReactionGuide`，正文三层可配见 §28，无清单也出现）：正文可写 emoji，想贴到对方消息上就在末尾写 `[[react:😄]]` / `[[react:名字]]`，自定义表情也可以直接写 `:名字:`。顺序 = 预设 `before` 段（`system` 天头）→ 身份块 → 提及规则 → 表情规则块 → 语音提示 → 自定义表情清单 → 可贴表情目标 → 世界书 → 预设 `after` 段（收尾）；长期记忆摘要不进 `system`，跟着本轮那条 user 消息发（`preset-head-1` 起，`docs/architecture.md` §52.2） |
 | 正文渲染 | 发消息前 `resolveInlineEmojis(text, customEmojis)`（`src/workers/discord/emoji.ts`）把命中清单的 `:名字:` 换成 `<:名字:id>`（animated 用 `<a:`），再按 1900 字符切段；未命中的名字原样保留，已成型的标记不会被二次替换 |
@@ -1113,7 +1114,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 
 - **不新增表、不新增迁移**：读写的还是 §14 那张 `conversation_summaries`（`migrations/0003_conversation_summary.sql`），`(guild_id, channel_id)` 一行。
 - 手改能碰的只有两个字段：`summary`（正文）与 `covered_until_id`（覆盖楼层）。生成逻辑一个字没动——「重新总结」调的是
-  `/summary` 命令用的**同一个** `ChatService.summarize`（`src/core/chat/service.ts:340`，装配在 `src/workers/index.ts:212-213`），不存在第二套总结代码。
+  后台摘要页用的**同一个** `ChatService.summarize`（`src/core/chat/service.ts:340`，装配在 `src/workers/index.ts:212-213`），不存在第二套总结代码。
 - 仓储只多一个读全表的方法：`SummaryStore.list()`（`src/core/ports.ts:70`，实现 `src/workers/db/d1-repository.ts:530`，
   `ORDER BY guild_id ASC, channel_id ASC` 且显式列名、不用 `SELECT *`）；楼层点选用的最新消息走新增的
   `ConversationStore.loadLatest()`（`src/core/ports.ts:63` / `src/workers/db/d1-repository.ts:642`，SQL 是 `ORDER BY created_at DESC, id DESC LIMIT ?`，
@@ -1126,7 +1127,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 | 摘要写歪（人名记错、把「下周」记成「上周」） | 这段摘要每轮都在 system 里（§14「进上下文」），错的事实会一直污染后续对话。老段只增不改、`buildSummaryRequest` 只喂新增原文（architecture §31.2），错的地方不会自己消失，只会一直被带下去 | 改正文 → 保存，下一轮回复就用新的 |
 | 覆盖楼层卡在错误位置 | `covered_until_id` 只由 `summarize` 推进（`src/core/chat/service.ts:328`）：卡在后面 → 中间那段原文永远进不了摘要；卡在前面 → 同一段被反复总结 | 直接改数字（见 22.3） |
 | 有一段不想被记住 | 没有任何入口，只能改库 | 把覆盖楼层改大，主动放弃那一段 |
-| 想在下次自动摘要之前先看新版摘要 | 自动摘要要等「未总结消息满 50 条」才触发（§14），`/summary` 又只能在 Discord 里敲 | 点「重新总结」，立刻跑一次 |
+| 想在下次自动摘要之前先看新版摘要 | 自动摘要要等「未总结消息满 50 条」才触发（§14），后台原来又只有摘要页能手动跑 | 点「重新总结」，立刻跑一次 |
 
 一句话：摘要从「模型的黑箱产物」变成可以就地修的运维对象。
 
@@ -1146,7 +1147,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 | 最近消息 | 每行 `#id · 发言人 · 正文前 30 字`（§25.6 第 3 条）。`author` / `createdAt` 在库里是空值时这两个键**整个不出现**（`summaryMessageDto`，`app.ts:263-280`），所以老消息只显示 `#id · 正文` |
 | 点最近消息里的一行 | 把这条的 `id` 填进「覆盖楼层」——比手敲雪花号可靠得多 |
 | `保存` | `PUT /api/summaries`（`app.ts:690-718`）：成功回 200 + 保存后的 `ConversationSummary`，页面提示「已保存」。`updatedAt` 取服务端当前时刻，客户端给的时间不认（`:708-715`，§25.4） |
-| `重新总结` | `POST /api/summaries/regenerate`（`app.ts:729-748`）：成功把返回的 `summary` / `coveredUntilId` 写回表单；正文非空时先弹一次确认，免得手写的稿子被模型结果整段盖掉（`SummaryPage.tsx:215-216`）；没有素材时是 409 `NO_SUMMARY_MATERIAL`（`:746`）。走的是与 `/summary` 同一条 `summarize`，一次只总结一批（§25.7 第 4 条） |
+| `重新总结` | `POST /api/summaries/regenerate`（`app.ts:729-748`）：成功把返回的 `summary` / `coveredUntilId` 写回表单；正文非空时先弹一次确认，免得手写的稿子被模型结果整段盖掉（`SummaryPage.tsx:215-216`）；没有素材时是 409 `NO_SUMMARY_MATERIAL`（`:746`）。走的是 `ChatService.summarize`，一次只总结一批（§25.7 第 4 条） |
 | `删除` | `DELETE /api/summaries`（`app.ts:720-727`）：先弹一次确认（`SummaryPage.tsx:240`），成功清空表单；这条摘要本来不存在也回 200 `{ ok: true }`（`:724-726`），连点两下不会报错 |
 
 - 五条路由都挂在 `ALL /api/*` 鉴权之后（`app.ts:287`，注册处 `:676` 有注释），没登录 / Cookie 过期一律 401，与 §16.1 的 `/api/logs` 同一条中间件。
@@ -1211,7 +1212,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 
 **`detail` 从哪来**：它就是 `summarize` 抛出的异常消息，原样截前 **300** 字（`MAX_SUMMARY_DETAIL_CHARS`，`app.ts:54`、`:743-744`），
 不包装、不带堆栈，页面只在前面加一句「重新总结失败：」（`SummaryPage.tsx:53-58`）。
-它与 Discord 的 `/summary` 回帖**不完全一样**：那边会把 `NO_ROUTE_CONFIGURED` / `ALL_PROVIDERS_FAILED` / `SUMMARY_EMPTY` 翻成人话（`src/workers/discord/handler.ts:442-448`），其余才原样拼成「总结失败：<原文>」（`:450`）；后台这页只给原文、不翻译，所以两处看到的字面可能不同。最常见的四种——
+Discord 的 `/summary` 回帖入口已在 `commands-prune-1` 删除（architecture §94），后台这页只给原始错误串、不做中文映射，所以看到的是 `NO_ROUTE_CONFIGURED` 这类字面。最常见的四种——
 **它们来自核心层，不是本接口的状态码**（`src/core/chat/service.ts`）：
 
 | `detail` 里的串 | 含义 | 处理 |
@@ -1223,7 +1224,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 
 观测：
 
-- 「重新总结」与 `/summary`、自动摘要打的是**同一行日志**：`[chat] 自动摘要完成 covered=<id> msgs=<n> len=<n>`，
+- 「重新总结」与自动摘要打的是**同一行日志**：`[chat] 自动摘要完成 covered=<id> msgs=<n> len=<n>`，
   同时进 console 与 `runtime_logs`（scope `summary`，`service.ts:343-354`）。改完点一次重新总结，去「实时日志」页筛 `summary` 就能看到游标推到了哪一条。
 - `保存` / `删除` 是纯 D1 写，不写 `runtime_logs`（§25 没给这两条安排日志）。要确认改动落库，
   直接看 `conversation_summaries` 那一行的 `summary` / `covered_until_id` / `updated_at`——`updated_at` 就是你保存的那一刻。
@@ -1236,8 +1237,8 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 | --- | --- |
 | 只影响本频道，立即生效 | 手改只动该 `(guild_id, channel_id)` 一行；下一轮回复 `readSummary` 读到的就是新值（`service.ts:360-365`），不需要重启 Worker（§25.7 第 1 条） |
 | 改小 = 重新纳入，改大 = 放弃一段 | 改小把一段原文重新纳入待总结；改大主动放弃那一段：既不写摘要，也不进提示词（§25.7 第 2 条） |
-| 删掉摘要 = 从 0 重来 | 删掉后游标回落到 0（`coveredUntilId` 为空即 0，`service.ts:267`）。这条路由只删 `conversation_summaries` 那一行，`messages` 一个字都不动；但若之前用过 `/reset`，那条路径会把本频道的原文一起删（`src/workers/db/d1-repository.ts:514-516` 清 `messages`、`src/core/chat/service.ts:660` 清摘要）——已经不在库里的原文不会回来，库里还剩什么就总结什么（§25.7 第 3 条） |
-| 一次只总结一批 | 「重新总结」按当前游标往后取，与 `/summary` 同一条代码路径，一次最多 `min(500, max(50, 阈值))` 条（`summaryBatchLimit`；`src/core/chat/summary.ts:27`）；积压更多就多点几次，每次都接着上一次的游标，任何一条都不会被跳过（§25.7 第 4 条） |
+| 删掉摘要 = 从 0 重来 | 删掉后游标回落到 0（`coveredUntilId` 为空即 0，`service.ts:267`）。这条路由只删 `conversation_summaries` 那一行，`messages` 一个字都不动；但若历史上用过 `/reset`（该命令已在 `commands-prune-2` 移除），那条路径会把本频道的原文一起删（`src/workers/db/d1-repository.ts:514-516` 清 `messages`、`src/core/chat/service.ts:660` 清摘要）——已经不在库里的原文不会回来，库里还剩什么就总结什么（§25.7 第 3 条） |
+| 一次只总结一批 | 「重新总结」按当前游标往后取，与自动摘要同一条代码路径，一次最多 `min(500, max(50, 阈值))` 条（`summaryBatchLimit`；`src/core/chat/summary.ts:27`）；积压更多就多点几次，每次都接着上一次的游标，任何一条都不会被跳过（§25.7 第 4 条） |
 | 并发保存后写覆盖 | 没有版本号：两个管理员同时改同一行，后保存的盖掉先保存的，属已知边界（§25.7 第 5 条、YAGNI） |
 | 不校验频道存在 | 填一个空频道或打错的频道只会读到空摘要与空消息列表，不会回「频道不存在」（§25.7 第 6 条）；`PUT` 的上界校验在空频道上等于只能填 0 |
 | 换行原样保留 | 正文里的换行原样保存与注入，不做 markdown 处理：写 `**加粗**` 就真的是一串星号进提示词（§25.7 第 7 条） |
@@ -1265,7 +1266,7 @@ npx wrangler tail dc-ai-bot            # 看 [gateway] alarm build=summary-order
 
 **想「只在自己点的时候才总结」**：把该频道的自动总结阈值设 0（§23，等于关闭自动总结），然后两个手动手段随便混用：
 
-- 后台「重新总结」按钮（与斜杠 `/summary` 同一条代码路径）：吃 `min(500, max(50, 阈值))` 条没总结的消息，阈值 0 时就是 500 条，**会推进游标**。
+- 后台「重新总结」按钮（与自动总结同一条代码路径）：吃 `min(500, max(50, 阈值))` 条没总结的消息，阈值 0 时就是 500 条，**会推进游标**。
 - 「选择性补记」：挑任意时间范围，**不动游标**，所以不会替你「跳过」自动总结本该覆盖的那一段。
 
 **补记完怎么在库里核对**（D1 `conversation_summaries`，键是 `guild_id + channel_id`）
@@ -1338,7 +1339,7 @@ FROM conversation_summaries WHERE guild_id = ? AND channel_id = ?;
 | 读完又改了 ID | 绑定失效（`keyStale`，`:218`），「保存」重新禁用，提示「ID 改过了：请重新点「读取」，免得把参数写到别的频道」——防止把 A 频道的数字写进 B 频道 |
 | 读到 `updatedAt === ''` | 提示「这个频道还没单独设置过，显示的是默认值」（`MemoryPage.tsx:125-129`）：D1 里没有这一行，屏幕上是 50 / 50 |
 | 已保存列表 | 只列**保存过**的频道（`GET /api/memory-settings`，`app.ts:797-798`）；一行是 `频道 ID · 服务器 ID · 窗口 N · 阈值 N`，阈值 0 显示「关闭」（`MemoryPage.tsx:386-401`）；点一行把 ID 填进表单并重新读一次（`:145-150`）；一条都没有时提示「还没有任何频道单独设置过」（`:315`） |
-| **关掉自动总结** | 阈值填 `0` 保存（填 `1` 会被拒，见 23.3）。关掉的只是**自动**那一路：`/summary` 命令与后台「重新总结」仍可随时手动跑（architecture §26.7 第 2 条） |
+| **关掉自动总结** | 阈值填 `0` 保存（填 `1` 会被拒，见 23.3）。关掉的只是**自动**那一路：后台「重新总结」仍可随时手动跑（architecture §26.7 第 2 条） |
 | **恢复默认** | 「恢复默认」按钮 → `DELETE /api/memory-settings`，删掉这一行回到 50 / 50（`MemoryPage.tsx:239-265`、`app.ts:856-863`）；先弹一次确认框（`:192`），因为删行**不保留历史值**（23.6） |
 | 同一时刻只允许一件事 | 读、保存、恢复默认共用一个 `busy`（`MemoryPage.tsx:23-24`、`:80`），跑着的时候按钮互相禁用 |
 
@@ -1385,7 +1386,7 @@ FROM conversation_summaries WHERE guild_id = ? AND channel_id = ?;
 
 - `hist=<n>`：本轮生效的**注入条数**（频道行值，没有行就是 50）；`sum=<n>`：本轮生效的**自动总结阈值**（`0` 表示这轮不自动总结）。这两个数就是 23.1 那两个字段的最终取值（`resolveTurnMemory`，`:137-150`）。
 - **没有预算这一项**：`memory-unlimited-1` 起 `summaryLen` 与真正注入的记忆正文等长（差的是标签与段间空行）；`systemLen` 不含摘要（摘要块拼在本轮 user 消息里，见 §34.4），不会随记忆增长，不能用它判断注入量。不存在「调小预算让 `systemLen` 变小」这回事（§93）。
-- `history=<n> of=<m> dropped=<k>`：**实际**注入的条数 / 该频道库里的总条数 / 一共丢了多少条。`hist` 是「允许注入多少」，`history` 是「真的注入了多少」——字符安全阀已去掉（`memory-nolimit-1`），`history` 只会在「库里没这么多条」时小于 `hist`（新频道、刚 `/reset`）。
+- `history=<n> of=<m> dropped=<k>`：**实际**注入的条数 / 该频道库里的总条数 / 一共丢了多少条。`hist` 是「允许注入多少」，`history` 是「真的注入了多少」——字符安全阀已去掉（`memory-nolimit-1`），`history` 只会在「库里没这么多条」时小于 `hist`（新频道、历史上刚清空过消息）。
 - 例：把某频道注入条数改成 120，下一条回复的日志应当是 `hist=120`，且 `history=` 不超过 120；把阈值改成 0，日志是 `sum=0`，此后再没有自动的 `[chat] 自动摘要完成` 行。
 - 反例（最容易踩的）：日志是 `hist=50 sum=50` 而你自以为配了 200 / 30——说明这个频道**没有生效的行**：要么 ID 填错（配置写到了别的频道），要么 @ 路径的 DO 还没换码（`build=` 仍是旧门牌）。
 
@@ -1418,7 +1419,7 @@ npx wrangler d1 execute dc-ai-bot --remote --command "SELECT guild_id, channel_i
 | 边界 | 说明 |
 | --- | --- |
 | 只在频道维度 | 一个频道一行；同一服务器的不同频道要各配一次，没有「全局默认」层，默认值就是代码里的 50 / 50（`DEFAULT_HISTORY_MAX_MESSAGES` / `DEFAULT_SUMMARY_EVERY_MESSAGES`，architecture §26.7 第 1 条） |
-| 0 只关自动总结 | `/summary` 命令与后台「重新总结」仍可手动触发，走同一条 `summarize`，不受阈值影响（§26.7 第 2 条） |
+| 0 只关自动总结 | 后台「重新总结」仍可手动触发，走同一条 `summarize`，不受阈值影响（§26.7 第 2 条） |
 | 条数是唯一闸 | 注入只由条数决定：字符安全阀已去掉（`memory-nolimit-1`，architecture §31.8），`hist` 与 `history` 的差只剩「库里没这么多条」（§26.7 第 4 条） |
 | 摘要素材上限跟着本配置走 | 一次总结最多吃 `min(500, max(50, 阈值))` 条（`summaryBatchLimit`）：阈值 200 就一批 200 条，留在默认 50 就仍是 50 条，阈值超过 500 也只一批 500 条、靠循环多批追平；它限制的是「一次总结吃多少」，不是「每轮注入多少」（§26.7 第 6 条） |
 | 删除行不保留历史值 | 「恢复默认」是 `DELETE`，删掉就没了；想留着旧数字就先抄下来（§26.7 第 5 条） |
@@ -1831,7 +1832,7 @@ docker compose exec bot node -e "fetch('http://127.0.0.1:8787/api/health').then(
 4. **排序**＝页面上的行顺序：保存时按下标写 `position`（0..n-1），页面上谁在前，注入就谁在前。
 5. **开关**：关掉的段留在库里、不进 prompt——想临时停一段别删，关掉就行；想恢复再打开。
 6. 「保存」是一次 `PUT /api/prompts`，**整组替换**（不是增量）：页面上有什么就存什么，删掉的行保存后就真没了。
-7. 斜杠命令 `/persona` 改的是 channel 层的同一批数据（选项还是 `view` / `persona` / `system`），不另存一份。
+7. 后台「提示词」页改的是 channel 层的同一批数据（按 §32.2 的段模型编辑），不另存一份；Discord 的 `/persona` 命令已在 `commands-prune-1` 删除。
 
 ### 27.2 角色：system 与 user
 

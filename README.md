@@ -7,7 +7,7 @@ Discord 上的多模型 AI 助手：Slash 命令 + 后台管理台，可跑在 C
 
 ## 能力
 
-- **Discord**：`/chat` `/model` `/persona` `/reset` `/summary` `/help`；@ 与 `/chat` 都是边生成边编辑同一条消息。
+- **Discord**：`/chat` `/model` `/help`；@ 与 `/chat` 都是边生成边编辑同一条消息。
 - **后台管理**：分层提示词（global / guild / channel，可多段、可排序）、分层路由（primary + fallbacks）、
   厂商密钥（AES-256-GCM 入库，界面只见末 4 位）、长期记忆与历史、语音、表情模板、世界书、备份、执行器。
 - **多供应商**：OpenAI 兼容（含自建网关）、Anthropic、Gemini，按路由切换、失败自动降级。

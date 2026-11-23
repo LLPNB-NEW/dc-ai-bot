@@ -105,7 +105,7 @@ export interface ConversationStore {
   loadAll(key: ChannelKey): Promise<ChatMessage[]>;
   /** 追加写入；author 落到 author_name 列，未传或空白写 NULL */
   append(key: ChannelKey, messages: ChatMessage[]): Promise<void>;
-  /** 清空该频道全部原文（/reset 用；摘要由 SummaryStore.remove 清） */
+  /** 清空该频道全部原文（会话重置用；摘要由 SummaryStore.remove 清） */
   clear(key: ChannelKey): Promise<void>;
   /** id 大于 afterId 的消息，时间正序，最多 limit 条（不传取全部）；带 id 供摘要游标使用 */
   loadAfter(key: ChannelKey, afterId: number, limit?: number): Promise<StoredMessage[]>;

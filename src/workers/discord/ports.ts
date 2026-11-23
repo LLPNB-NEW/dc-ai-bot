@@ -10,8 +10,7 @@ export interface ChatEvents {
 
 export interface ChatRunner {
   run(ctx: TurnContext, events?: ChatEvents): Promise<TurnResult>;
-  reset(key: ChannelKey): Promise<void>;
-  /** §17.5：/summary 的默认路径，把该频道全部未总结消息总结掉 */
+  /** 后台「重新总结」与自动摘要共用；Discord 斜杠命令已不再暴露这个入口 */
   summarize(key: ChannelKey): Promise<SummaryOutcome | null>;
   getSummary(key: ChannelKey): Promise<ConversationSummary | null>;
 }

@@ -340,7 +340,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService;
 - **频道全量记忆**：频道内**所有人**的消息（含未被 @ 的人类发言）都会写入 messages（`shouldRecord` → DO 的
   `#recordMessage`，只写库、不调 REST 也不调模型）；回复判定不变（只在被 @ / 被回复 / 私聊时调模型），
   被 @ 的回合仍由 chat service 一次性写 user+assistant，两条路径互斥、不重复落库。
-- **不再 prune**：D1 消息永久保留，除 `/reset` 外没有删除路径；token 预算口径取消，只按字符算。
+- **不再 prune**：D1 消息没有自动删除路径；Discord `/reset` 已在 `commands-prune-2` 移除，后台只删摘要、不动原文；token 预算口径取消，只按字符算。
 - **后台自动大总结（累积记忆口径，§31）**：每 50 条未总结消息（`config.summaryEveryMessages`，含她自己的
   回复）**后台自动生成一段新记忆**：每次只总结游标**之后**的新对话，产出一段
   `【记忆段】（2026年10月25日22时40分-10月26日14时30分）` 形式的文本，**追加**到该频道
@@ -348,8 +348,9 @@ export function createChatService(deps: ChatServiceDeps): ChatService;
   段头取的是用户发言的时刻，不是摘要生成的时刻（§27）。
   注入时不再按字数裁剪：库里的全部记忆段一次进 prompt，段内顺序永远是旧→新（`memory-unlimited-1`，§93）。
 - 最近 50 条原文与这段累积记忆同时注入（**重复是刻意的**：记忆是压缩过的线索，原文是兜底）；
-  D1 消息永久保留，除 `/reset` 外没有删除路径——被窗口挡在外面的旧内容由累积记忆兜底。
-- `/reset` 清空该频道的**消息与整段长期记忆摘要**（回复文案：「已清空本频道的对话记录与长期记忆摘要。」）。
+  D1 消息没有自动删除路径——被窗口挡在外面的旧内容由累积记忆兜底。
+- 旧版 `/reset` 会清空该频道的**消息与整段长期记忆摘要**（回复文案：「已清空本频道的对话记录与长期记忆摘要。」）；
+  该命令已在 `commands-prune-2` 移除（§95），核心 `reset` 保留但当前没有 Discord 触发入口。
 
 ## 10. D1 schema（`migrations/0001_init.sql`，逐字）
 
@@ -455,9 +456,9 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
   |---|---|---|---|
   | `/chat` | `prompt`(string, required) | 与模型对话 | 所有人 |
   | `/model` | `view`(bool) / `provider`(choice) / `model`(string) | 查看或设置本频道模型 | set 需 ManageGuild |
-  | `/persona` | `view`(bool) / `persona`(string) / `system`(string) | 查看或设置本频道层的提示词（选项还是这两个，落库已是 §32.2 的段模型：不再有「人格 / 系统提示词」两列） | 需 ManageGuild |
-  | `/reset` | — | 清空本频道记忆 | 需 ManageGuild |
   | `/help` | — | 用法说明 | 所有人 |
+
+  > 2026-11-22 `commands-prune-2`：`/reset` 已删除，现行为三条命令（§95）。
 - 无权限 → ephemeral（`flags: 64`）拒绝文案。
 
 ## 13. 安全模型
@@ -511,6 +512,11 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
 > 摘要只剩手动 `/summary` 一条路径，`conversation_summaries` 表与 `/summary` 命令保留。
 > 下面 §17.1 记录的是初版口径，凡与二次口径冲突处一律以本段与 §17.4 为准。
 >
+> **2026-11-22 `commands-prune-1`**：Discord 斜杠命令 `/persona` 与 `/summary` 已删除（§94）。摘要的手动入口
+> 改为后台「摘要」页的「重新总结」；核心 `summarize`/`getSummary` 仍保留，供后台与自动摘要使用。
+> 下面提到 `/summary` 命令的段落属于历史记录，不代表现行命令集。
+> **2026-11-22 `commands-prune-2`**：`/reset` 也已删除（§95），现行只有 `/chat` `/model` `/help`。
+>
 > **2026-10-25 三次改口径**：恢复自动摘要（阈值 20 轮＝40 条未总结消息）并注入 system，与全量历史并存
 > （见 §9）。摘要不再只剩手动路径：后台 `waitUntil` 触发，不占回复时延；system 里的【长期记忆摘要】段
 > 与全量历史一起出现是有意为之，不是重复注入的 bug。
@@ -525,11 +531,11 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
 - **每条消息只调 1 次模型**（2026-10-25 二次改口径）：直接 `loadAll` 取该频道全部历史，一次**流式**调用生成回复（当初还叠加过一次字符安全阀，
   `memory-nolimit-1` 起那个阀已去掉、注入只由条数决定，§31.8）。初版的「先摘要再回答 = 每条回复 2 次上游调用」已作废。
 - **不再注入摘要**：system prompt 里没有「【长期记忆摘要】」段，每轮摘要的开关字段已从 config 彻底删除。
-- 摘要入口有两个：手动 `/summary`（`summarize` / `getSummary`）与 §26 的自动总结（§35 起后台还有第三条入口「选择性补记」：按时间范围挑一段历史直接追加一段记忆，不动游标）；单批素材上限 = `min(500, max(SUMMARY_MAX_INPUT_MESSAGES=50, 频道阈值))`（`summaryBatchLimit`，§26 追加语义）：一次总结调用最多吃 500 条，阈值更大时靠循环多批追平（§31.8）。
+- 摘要入口有三个：§26 的自动总结、后台「摘要」页的「重新总结」（`summarize` / `getSummary`；Discord `/summary` 已在 `commands-prune-1` 移除，§94），以及 §35 起后台的「选择性补记」（按时间范围挑一段历史直接追加一段记忆，不动游标）；单批素材上限 = `min(500, max(SUMMARY_MAX_INPUT_MESSAGES=50, 频道阈值))`（`summaryBatchLimit`，§26 追加语义）：一次总结调用最多吃 500 条，阈值更大时靠循环多批追平（§31.8）。
 - 原文不再裁剪（无 `prune`），D1 消息永久保留，因此手动总结的游标才有「未总结增量」可谈。
-- 手动入口：Discord 斜杠命令 `/summary`（`view:true` 只看当前摘要，否则总结全部未总结消息）。
+- 手动入口：后台「摘要」页的「重新总结」（总结全部未总结消息）；Discord 斜杠命令 `/summary` 已移除。
 - 生成模型：复用当前生效路由（channel > guild > global）的 primary，失败走 fallbacks（仅手动路径）。
-- 摘要按 (guild_id, channel_id) 存储，与 messages 同维度；`/reset` 同时清空消息与摘要。
+- 摘要按 (guild_id, channel_id) 存储，与 messages 同维度；旧版 `/reset` 同时清空消息与摘要（该命令已在 `commands-prune-2` 移除，§95）。
 
 ### 17.2 数据契约
 
@@ -624,7 +630,7 @@ export interface ChatServiceDeps {
 export interface ChatService {
   run(ctx: TurnContext, events?: TurnEvents): Promise<TurnResult>;
   reset(key: ChannelKey): Promise<void>;                                   // messages.clear + summaries.remove
-  summarize(key: ChannelKey): Promise<SummaryOutcome | null>;   // 手动 /summary，总结全部未总结消息
+  summarize(key: ChannelKey): Promise<SummaryOutcome | null>;   // 后台「重新总结」，总结全部未总结消息
   getSummary(key: ChannelKey): Promise<ConversationSummary | null>;
 }
 ```
@@ -632,7 +638,7 @@ export interface ChatService {
 `run` 的语义增量（原有 7 条不变）：
 
 1. **run 不读、不写、不注入摘要**：system prompt 装配顺序只有「渲染模板 → 追加身份块」，没有 `renderSummaryBlock`，run 全程不碰 `summaries`。
-2. `summarize` / `getSummary` 仅供手动 `/summary` 命令调用，run 不会触发它们。
+2. `summarize` / `getSummary` 由后台「摘要」页（重新总结 / 只读查看）调用，run 不会触发它们；Discord 斜杠命令入口已在 `commands-prune-1` 移除。
 3. 每条消息只调 1 次模型（流式）；历史来自 `loadAll` + `historyMaxChars` 安全阀，append 成功后直接 return，既无 prune 也无后台摘要任务。
 
 `summarize(key, { force })` 语义：
@@ -644,23 +650,9 @@ export interface ChatService {
 5. `normalizeSummary` 后为空 → `throw new Error('SUMMARY_EMPTY')`。
 6. `summaries.put({ guildId, channelId, summary, coveredUntilId, updatedAt: new Date().toISOString() })`（`coveredUntilId` = 这次真正送进素材的最后一条已落库消息的 id——素材被单批上限截断时就是这批的最后一条；本轮新消息还没落库故不推动游标，没有新增则沿用旧游标），返回 `SummaryOutcome`。
 
-### 17.5 Discord `/summary`
+### 17.5 Discord `/summary`（已移除）
 
-命令定义（`src/workers/discord/commands.ts`，追加到 `COMMANDS` 末尾，type 1，中文 description）：`summary`，选项 `view`（BOOLEAN，「只看当前摘要，不重新总结」）。
-
-- 处理：先 ACK `{type: 5}`，再 `chat.summarize(key)` 或 `chat.getSummary(key)`，把结果用 PATCH `/webhooks/{appId}/{token}/messages/@original` 编辑进原消息（沿用 §12 的 rest 客户端与 1900 字符截断）。
-- 文案：成功「已总结 N 条消息（模型 X）
-
-<摘要>」；`null`「这个频道还没有可总结的内容」；`view` 无摘要「这个频道还没有摘要」；异常「总结失败：<message>」。
-
-`src/workers/discord/ports.ts` 的 `ChatRunner` 增加：
-
-```ts
-summarize(key: ChannelKey): Promise<SummaryOutcome | null>;
-getSummary(key: ChannelKey): Promise<ConversationSummary | null>;
-```
-
-类型从 `src/core/types` 导入（Discord 层禁止 import `src/core/chat/**`，§16.3）。
+`commands-prune-1` 起，Discord 不再注册 `/summary` 与 `/persona`：命令定义、`runSummary`、`view` 选项与 ACK 后 PATCH 的文案都从 `src/workers/discord/commands.ts`、`src/workers/discord/handler.ts` 删除（§94）。后台「摘要」页仍调用同一套 `summarize` / `getSummary`，§17.2–§17.4 的存储与生成逻辑不变。
 ---
 
 ## 18. 回复链与表情（reaction）
@@ -1564,7 +1556,7 @@ export interface AdminAppDeps {
 `src/workers/index.ts` 的 `handleApi` 里：
 
 - `summaries: data.summaries`（`createRepositories` 已带）。
-- `summarizeChannel: (key) => createChatService({ ...data, providers: providers(), config: CHAT_CONFIG }).summarize(key)`：每次调用新建，无跨请求状态；走的是与 `/summary` 命令**完全相同**的 `summarize`（§17.4），不另写一套总结逻辑。
+- `summarizeChannel: (key) => createChatService({ ...data, providers: providers(), config: CHAT_CONFIG }).summarize(key)`：每次调用新建，无跨请求状态；走的是与后台「重新总结」**完全相同**的 `summarize`（§17.4），不另写一套总结逻辑。
 
 ### 25.6 后台页面（新增「摘要」tab）
 
@@ -1583,7 +1575,7 @@ export interface AdminAppDeps {
 1. 手改只影响该频道，写入后立即生效：下一轮 `run` 的 `readSummary` 直接读到新值（无需重启、无需等缓存；摘要只有网关那边的表情缓存，摘要本身不缓存）。
 2. 楼层改小 = 把一段原文重新纳入「待总结」；改大 = 主动放弃那一段（不写摘要、也不进提示词）。
 3. 删掉摘要后自动总结从 0 重来（`coveredUntilId` 为空即 `0`），已删除的原文不会回来（`messages` 里还剩什么就总结什么）。
-4. 「重新总结」不吃单批上限以外的消息：它按当前游标往后取，与 `/summary` 同一代码路径，一次只总结一批（单批上限 = `min(500, max(50, 频道阈值))`，§17.4、§26 追加语义）。
+4. 「重新总结」不吃单批上限以外的消息：它按当前游标往后取，与后台「重新总结」同一代码路径，一次只总结一批（单批上限 = `min(500, max(50, 频道阈值))`，§17.4、§26 追加语义）。
 5. 并发保存按后写覆盖（无版本号）；两个管理员同时改会互相覆盖，属已知边界（YAGNI）。
 6. 页面不校验频道是否存在：填一个空频道只会读到空摘要与空消息列表。
 7. 摘要正文里的换行原样保存与注入，不做 markdown 处理。
@@ -1650,7 +1642,7 @@ ALTER TABLE channel_memory_settings ADD COLUMN summary_max_chars INTEGER NOT NUL
 - `ChatServiceDeps` 加 `channelMemory?: ChannelMemoryStore`（可选；未接线时行为与今天完全一致）。
 - `run()` 里把 `channelMemory.get(key)` 并入既有那批并行查询（7 项 → 8 项），并 `catch` 降级：失败打 `console.warn('[chat] 读取频道记忆配置失败，按默认继续：' + describeError(error))` 后按默认走。
 - 取值顺序：`settings?.historyMaxMessages ?? config.historyMaxMessages ?? DEFAULT_HISTORY_MAX_MESSAGES(50)`；`settings?.summaryEveryMessages ?? config.summaryEveryMessages ?? DEFAULT_SUMMARY_EVERY_MESSAGES(50)`。
-- `summaryEveryMessages <= 0` → **自动总结关闭**：`maybeSummarize` 直接返回，不查 `loadAfter`、不调模型。**手动入口不受影响**（`/summary` 命令与后台「重新总结」照旧）。
+- `summaryEveryMessages <= 0` → **自动总结关闭**：`maybeSummarize` 直接返回，不查 `loadAfter`、不调模型。**手动入口不受影响**（后台「重新总结」照旧）。
 - 阈值语义不变：未总结消息数 `>=` 阈值就触发；窗口语义变了：注入只由条数决定——`tailMessages(history, historyMaxMessages)` 之后那道字符安全阀已去掉（`trimToCharBudget` 不再参与回复路径，`memory-nolimit-1`，§31.8）。
 - 日志：`[chat] turn …` 追加 ` hist=<n> sum=<n>`（本轮真正生效的两个数字，排障时一眼看出是配置还是代码默认）。
 - **循环追平（本条为阈值可配后的必要补充）**：`summarize()` 的单批上限是 `summaryBatchLimit(summaryEveryMessages)` = `min(500, max(SUMMARY_MAX_INPUT_MESSAGES=50, 阈值))`——阈值 200 就一批吃 200 条、填到 2000 也只一批 500 条，游标推到这批的最后一条。2026-10-27 修过一次缺陷：此前单批写死 50 条，阈值 200 时第一批之后剩 150 条 `<` 阈值，循环立刻退出，摘要永远落后 150 条（线上日志表现为 `msgs=50`，`[chat] 自动摘要追平` 一次也打不出来）。因此 `maybeSummarize` 交给 `background` 的任务仍是**循环**（积压到「两倍阈值」才会跑第二轮——仅当阈值 ≤ 500、单批正好等于阈值时成立；阈值 > 500 时单批被 500 卡住，积压越深就要连着跑越多轮，直到剩余待总结 < 阈值；门牌 `memory-nolimit-1`）：每轮 `await summarize(key)`，用返回的 `SummaryOutcome.coveredUntilId` 推进 `covered`，再 `loadAfter(key, covered, summaryEveryMessages)` 重新计数，直到待总结条数 `<` 阈值、`summarize` 返回 `null`、或 `coveredUntilId` 不再前进（防死循环）为止。整段循环仍用一层 `try/catch` 包住：任一批失败只打 `[chat] 自动摘要失败：` + 一条 `warn/summary` 事件后停止，不重试、不影响回复。回复路径上只 `await` 那一次计数查询，与 §17 铁律一致。
@@ -1695,7 +1687,7 @@ ALTER TABLE channel_memory_settings ADD COLUMN summary_max_chars INTEGER NOT NUL
 ### 26.7 已知边界
 
 1. 配置只在频道维度：同一服务器的不同频道要各配一次；没有「全局默认」这一层（默认值就是代码里的 50/50）。
-2. 0 = 关闭自动总结，但 `/summary` 与后台「重新总结」仍可手动触发；阈值 0 时一次手动总结吃满 500 条（`SUMMARY_BATCH_SAFE_MAX`），积压几万条也只需几十次手动触发。
+2. 0 = 关闭自动总结，但后台「重新总结」仍可手动触发；阈值 0 时一次手动总结吃满 500 条（`SUMMARY_BATCH_SAFE_MAX`），积压几万条也只需几十次手动触发。
 3. 改动在**下一轮回复**生效：入口（斜杠命令）部署即生效，@ 路径要等 DO 换码（门牌见 §28.7）。
 4. 注入只有条数一个闸：字符安全阀已去掉（`memory-nolimit-1`，§31.8），条数填多大就注入多少条，代价是每轮 prompt 更长更贵。
 5. 删除行 = 回到 50/50，不保留历史值。
@@ -1710,7 +1702,7 @@ ALTER TABLE channel_memory_settings ADD COLUMN summary_max_chars INTEGER NOT NUL
 后来改成取这条摘要覆盖的那批消息的落库时刻。
 所以段头写的是**这条摘要覆盖的那批消息的落库时刻**：一头是最早一条，一头是最晚一条。
 
-`updatedAt` 保留但只给后台看（列表、编辑页、`/summary view`），**不再进提示词**。
+`updatedAt` 保留但只给后台看（列表、编辑页、只读查看），**不再进提示词**。
 
 ### 27.2 存储（`migrations/0011_summary_span.sql`）
 
@@ -2068,12 +2060,13 @@ Workers 入口的 `fetch` 是三段式（`src/workers/index.ts`）：交互路�
 - 后台「记忆」页与 QQ 会话记忆不再有预算输入；旧客户端 PUT 带 `summaryMaxChars` 时后端忽略该字段，响应与回读也都不带它。
 - 历史实现（这一版之前）：按字数预算从新到旧装段、装不下就停、最新段自己超预算时截断并加省略号；`selectSegments` 已删除，这段只作为旧版记录。
 
-### 31.4 /reset 与后台手改
+### 31.4 会话重置与后台手改
 
-- `/reset` 仍然**连摘要一起删**：清 `messages` + 删 `conversation_summaries` 那一行，累积记忆从 0 重来；
-  频道里回的文案是「已清空本频道的对话记录与长期记忆摘要。」（`src/workers/discord/handler.ts` 的 `reset` 分支）。
+- 旧版 `/reset` 会**连摘要一起删**：清 `messages` + 删 `conversation_summaries` 那一行，累积记忆从 0 重来；
+  频道里回的文案是「已清空本频道的对话记录与长期记忆摘要。」。该命令已在 `commands-prune-2` 移除（§95）；
+  核心 `ChatService.reset` / `ConversationStore.clear` 仍保留，但 Discord 侧不再有触发入口。
 - 后台 `PUT /api/summaries` 手改正文是**整段替换**：写回什么就是什么，段头要自己留着（§25.7 第 8 条）。
-- `/summary view` 与后台「摘要」页看到的是**库里全量正文**；`memory-unlimited-1` 起注入的也是全量，两边不再有差别。
+- 后台「摘要」页的只读查看看到的是**库里全量正文**；`memory-unlimited-1` 起注入的也是全量，两边不再有差别。
 - 后台「删除」同样把累积记忆整段清掉，游标回 0（§25.7 第 3 条）。
 
 ### 31.5 门牌
@@ -2095,7 +2088,7 @@ Workers 入口的 `fetch` 是三段式（`src/workers/index.ts`）：交互路�
 | core | `src/core/types.ts` 的 `ChannelMemoryConfig` 加 `summaryMaxChars?: number`；`src/core/chat/service.ts` 新增 `resolveTurnMemory`，按「频道 > 全局 config > 默认 4000」定预算，`maybeSummarize` 与 `renderSummaryBlock` 都用它 |
 | HTTP | `PUT /api/memory-settings` 收 `summaryMaxChars`；`GET /api/memory-settings/channel` 的 `config` 带它（没配过 → 4000）；非法值 400 `BAD_MEMORY_SETTINGS`（`src/workers/http/app.ts:64-65`、`:833`） |
 | 后台页 | 记忆页新增「记忆注入预算（字符）」输入（`web/src/pages/MemoryPage.tsx`），`web/src/api.ts` 的类型与 PUT 载荷带上它 |
-| 不变 | 从新到旧装满、最新的段优先、预算外的老段留库不进上下文、`/summary` 与后台看到的是库内全量（§31.4） |
+| 不变 | 从新到旧装满、最新的段优先、预算外的老段留库不进上下文、后台看到的是库内全量（§31.4） |
 
 ### 31.7 本版改动说明（`memory-nocap-1`）
 
@@ -2666,9 +2659,9 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 - **阈值不参与补记**：补记的上限只由 `SUMMARY_BATCH_SAFE_MAX` 决定——把频道阈值设成 20，补记也不会只能吃 20 条；阈值设成 2000，补记也不会跟着涨到 2000。500 与「阈值 0 时手动一次吃满 500」（§26.7 第 2 条）是同一个数。
 - 超了**不自动拆批**：补记是人工挑段。3000 条拆 6 次会在尾部留 6 个段头、时间还挨着，之后没人能对账「哪几段是同一次补的」。正确做法是缩范围、分几次点，每次自己知道在补哪一段（重复补同一段的风险见 35.6）。
 
-### 35.5 与自动总结 / 手动 `/summary` 的关系对照
+### 35.5 与自动总结 / 后台「重新总结」的关系对照
 
-| | 自动总结（`maybeSummarize`） | 手动 `/summary` 与后台「重新总结」 | 选择性补记 |
+| | 自动总结（`maybeSummarize`） | 后台「重新总结」 | 选择性补记 |
 | --- | --- | --- | --- |
 | 吃什么素材 | 游标之后最旧一批，≤ `min(500, max(50, 频道阈值))`（§26、§31.8） | 同一批（同一条 `summarizeCore`，§25.3 里那条 regenerate 路由） | 指定时间范围里命中的**全部**消息；> 500 直接拒，不截断也不分批 |
 | 谁触发 | 未总结条数 ≥ 阈值时自己跑；阈值 0 = 关（§26.7 第 2 条） | 人点一次 | 人点一次 |
@@ -2679,7 +2672,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 | 会不会重复 | 不会：游标推过去了 | 不会；但把游标改小之后重新总结会 | **会**：同一段补两次 = 尾部两段近似内容（35.6） |
 | 影响自动进度 | 它就是自动进度本身 | 是（它也推游标） | **不影响**：补完仍按原游标跑 |
 
-一句话记法：**自动总结与手动 `/summary` 是「往后记」，补记是「另外记」**——前者推进水位线，后者只在尾部加一段，水位线一动不动。
+一句话记法：**自动总结与后台「重新总结」是「往后记」，补记是「另外记」**——前者推进水位线，后者只在尾部加一段，水位线一动不动。
 
 ### 35.6 已知边界
 
@@ -2804,7 +2797,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 | 回合循环：`ChatService.run` | 流结束但累加出来的正文是空白（`raw.trim() === ''`）→ 抛 `EMPTY_RESPONSE`，**先在同一个候选模型上再试**：最多 `EMPTY_REPLY_ATTEMPTS`（3）次尝试（首次 + 2 次重试，重试之间不等待），任一次拿到正文即成功；三次全空才按「该候选模型失败」处理、换路由里的下一个候选模型；所有候选都空才抛 `ALL_PROVIDERS_FAILED` |
 
 - **异常消息的固定形状**：`<适配器名>: <code>: <message>`，例如 `openai-compat: executor_timeout: 执行器超时`（`gemini: 429: …`、`anthropic: overloaded_error: …` 同理，anthropic 的 code 取 `error.type`）。中继自己的错误码与说明原样留在异常消息里（`message` 截到 200 字，免得异常串被整段错误体拖长）——`attempts`、`ALL_PROVIDERS_FAILED` 的 JSON 与后台上看到的错误文本都带这段原文，一眼能看出是谁报的错。
-- **非流式也必须抛**：`summarize`、手动 `/summary`、后台「重新总结」、补记、表情模型走的都是非流式那一次调用，吃的是同一份错误体。只在流式路径上抛，等于把同一类故障搬到另一个入口复现，而且那条路上报出来的会是「模型回了空摘要」这种更误导的说法。
+- **非流式也必须抛**：`summarize`、后台「重新总结」、补记、表情模型走的都是非流式那一次调用，吃的是同一份错误体。只在流式路径上抛，等于把同一类故障搬到另一个入口复现，而且那条路上报出来的会是「模型回了空摘要」这种更误导的说法。
 - **`EMPTY_RESPONSE` 的语义**：「这个候选模型、这一把 Key 这一次没有产出可用正文」，与网络错误、429、超时同级——**不是**「模型选择不说话」这种合法结果。
 - **重试次数与节奏**：同一个候选模型最多试 `EMPTY_REPLY_ATTEMPTS`（3）次——首次 + 2 次重试，**重试之间不等待**（不 sleep、不退避）；三次都空才把这个候选模型记为失败、换路由里的下一个候选模型；中间任一次拿到正文就是成功。其它失败（网络 / HTTP / 超时 / 错误帧）**不进入**这套空回重试、也**不消耗**空回次数——它们照 §20.5 换同一供应商的下一把 Key。每次空回重试留一条 `emit('warn','chat',…)`，形如 `空回复重试 2/3 model=openai-compat/gemini-4-argon key=<label>`。
 - **`attempts` 里仍只记一条 `EMPTY_RESPONSE`**：三次都空之后，这个候选模型在 `attempts`（以及 `ALL_PROVIDERS_FAILED` 的 JSON）里仍然只是**一条**记录——重试过程只落在上面那几条 `空回复重试 n/3 …` 的 warn 日志上，失败清单的形状没变。
@@ -2949,7 +2942,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 | 服务器频道里的聊天回复（首条 / 每次流式编辑 / 收尾全文） | 加 |
 | 私聊 | 不加 |
 | 斜杠 / 上下文菜单触发的聊天回复（`/chat`） | 加（服务器频道才加，私聊不加） |
-| 命令输出：`/model` `/persona` `/reset` `/summary` `/help`、未知命令提示，含 /总结、/记忆这类补跑结果与命令自己的错误提示 | 不加 |
+| 命令输出：`/model` `/help`、未知命令提示，含 /总结、/记忆这类补跑结果与命令自己的错误提示 | 不加 |
 
 - 正文超长、被 `chunkMessage` 拆出来的续段**不带**前缀——一条回复只点一次名。
 - **正文里同一个人重复出现**（模型自己写的第二处、第三处 `<@id>`）怎么处理见 §42：计数把本节这个自动前缀也算作那一次，所以同一个人一条回复里只会 ping 一次。
@@ -2965,7 +2958,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
   - `mentionPrefix(userId)`：拿去拼前缀，产出 `<@提问者id> `。
   - `withMention(content, prefix, maxChars)`：预算算法就落在这一处——先按 `maxChars - prefix.length` 截正文，再把前缀接在前面——它只保证「前缀不把正文顶超上限」，截断提示那一份预算由调用点先扣（见 §39.2）。
 - @ 路径（`src/workers/gateway/engine.ts` 的 `#handleMessage`）：私聊（`message.guildId ?? ''` 为空）时前缀留空，服务器频道里取 `mentionPrefix(message.author.id)`；随后首条 `channel.createMessage`、编辑器每次 `channel.editMessage`、收尾 `channel.sendMessage` 都用 `withMention` 包一遍。`allowed_mentions` 在 `channel-rest.ts` 的 `messageBody` 里改成 `{ parse: ['users'] }`——`sendMessage` / `createMessage` / `editMessage` 都过这个工厂，一处改就够。
-- 斜杠路径（`src/workers/discord/handler.ts:336` 的 `runChat`，斜杠 / 上下文菜单触发的聊天回复）：**同样拼前缀**——`mention = (interaction.guild_id ?? '') === '' ? '' : mentionPrefix(asker?.id ?? '')`（`asker` 取 `interaction.member?.user ?? interaction.user`），编辑器构造时的 `maxChars` 是 `Math.max(0, runtime.limits.maxChars - reserve)`（`reserve = mention.length + TRUNCATION_SUFFIX.length`，私聊为 0）——前缀与截断提示都先从正文预算里扣掉（算式与真实数值见 §39.2），`send` 仍把正文交给 `withMention(content, mention, runtime.limits.maxChars)`，收尾 `editor.finish` 同一条路，两段合起来正好一条 1900，所以「私聊不加、服务器频道加」与 @ 路径同一口径。唯一例外在 catch 里：故障提示先把 `mention` 清成空串再 `editor.finish(describeChatError(error))`——那不是聊天回复，不点名。命令输出不加前缀：`/model` `/persona` `/reset` `/help` 与 `/总结` `/记忆` 的结果走 `clampForDiscord` + `rest.editOriginalMessage`（`handler.ts:442`），全程不碰 `withMention`。`rest.ts` 里 `createInitialResponse` / `editOriginalMessage` 的 body 另补上 `allowed_mentions: { parse: ['users'] }`，与 @ 路径对齐。
+- 斜杠路径（`src/workers/discord/handler.ts:336` 的 `runChat`，斜杠 / 上下文菜单触发的聊天回复）：**同样拼前缀**——`mention = (interaction.guild_id ?? '') === '' ? '' : mentionPrefix(asker?.id ?? '')`（`asker` 取 `interaction.member?.user ?? interaction.user`），编辑器构造时的 `maxChars` 是 `Math.max(0, runtime.limits.maxChars - reserve)`（`reserve = mention.length + TRUNCATION_SUFFIX.length`，私聊为 0）——前缀与截断提示都先从正文预算里扣掉（算式与真实数值见 §39.2），`send` 仍把正文交给 `withMention(content, mention, runtime.limits.maxChars)`，收尾 `editor.finish` 同一条路，两段合起来正好一条 1900，所以「私聊不加、服务器频道加」与 @ 路径同一口径。唯一例外在 catch 里：故障提示先把 `mention` 清成空串再 `editor.finish(describeChatError(error))`——那不是聊天回复，不点名。命令输出不加前缀：`/model` `/help`、`/chat` 与 `/总结` `/记忆` 的结果走 `clampForDiscord` + `rest.editOriginalMessage`（`handler.ts:442`），全程不碰 `withMention`。`rest.ts` 里 `createInitialResponse` / `editOriginalMessage` 的 body 另补上 `allowed_mentions: { parse: ['users'] }`，与 @ 路径对齐。
 
 ### 39.4 与 §29.6、§38 的关系
 
@@ -5035,7 +5028,7 @@ export interface ToolCallDelta {
 - 硬上限 **500 条**，来自 `SUMMARY_BATCH_SAFE_MAX`（`src/core/chat/service.ts:236`），**不读频道阈值**——这就是「一次 500 条」的字面实现。频道把自动总结阈值调到 200，只影响自动总结，不影响这里。
 - 游标是唯一权威：`summarizeBatch(key, 500)` 先读 `conversation_summaries.covered_until_id`，用 `conversations.loadAfter(key, cursor)` 取游标之后的消息、按 id 升序取最老 500 条，送模型前按 `created_at` 重排，落库时把游标推到这批最大 id。所以连续两次请求**互不重叠**，前端不需要传任何偏移量。
 - 每批结束都重新数一次「游标之后还剩多少条」再回给前端：`summarizeSweep`（`src/core/chat/service.ts:688`）在 `summarizeBatch` 之后重新 `summaries.get(key)` + `conversations.loadAfter(...)`，`remaining` 就是**下一批能吃的量**、不含本批——剩 0 才是真的吃完。
-- 一批的产出仍然是一段 `【记忆段】（2026年11月10日17时20分-20时54分）`，由 `appendSegment` 追加到尾部，与 `/summary`、自动总结同一条落库路径。
+- 一批的产出仍然是一段 `【记忆段】（2026年11月10日17时20分-20时54分）`，由 `appendSegment` 追加到尾部，与后台「重新总结」、自动总结同一条落库路径。
 - 每批落一条日志：`连续总结 covered=<id> msgs=<n> 剩余=<m>`（`severity=info`、`source=summary`），台上实时日志里能看到接力在进行。
 
 ### 63.3 接口形状
@@ -5080,7 +5073,7 @@ export interface ToolCallDelta {
 ### 63.7 边界
 
 - **只追加、不改老段**：这一版没有「清空重建」入口，也没有「重写某段」的能力；要改记忆走「摘要」页手改。
-- **不动自动总结**：自动总结仍按频道阈值跑，`/summary` 仍是一批；这一版只多了一个手动连续入口。
+- **不动自动总结**：自动总结仍按频道阈值跑，后台「重新总结」仍是一批；这一版只多了一个手动连续入口。
 - **409 与 0 剩余不是一回事**：409 是「本批没东西可吃」，`remaining = 0` 才是「库里已经追平」。两者都让前端收工，但日志里能区分。
 - **一批失败就整批失败**：500 条那一批里模型出错会 502，游标不动，再点重试同一批；不会自动切成 250 条。
 - 没有新迁移（仍 30 条）。回退镜像 `history-del-2` 即回到旧后台（没有这张卡片、没有这个端点）。
@@ -6106,7 +6099,7 @@ CREATE TABLE IF NOT EXISTS qq_presets (
 
 ### 86.3 服务层怎么选模型
 
-`requestSummaryText`（`src/core/chat/service.ts:654`）是自动总结、`/summary` 重新总结、连续总结与选择性补记的共同入口，所以只改这一处，四条路径一起生效：
+`requestSummaryText`（`src/core/chat/service.ts:654`）是自动总结、后台「重新总结」、连续总结与选择性补记的共同入口，所以只改这一处，四条路径一起生效：
 
 1. 若 `deps.summaryModel` 存在，先 `get()`；读到配置就把 `variants` 固定为 `[{ provider, model }]`，**不查聊天路由**。
 2. 读配置本身抛错时只记 `console.warn('[chat] 读取摘要模型配置失败，按聊天路由继续：…')`，按未配置继续走路由——配置表坏掉不应该让所有总结都瘫掉。
@@ -6547,3 +6540,51 @@ Discord 的消息解析与落库本来就把 `referenced_message` 的全文写�
 
 - 镜像退回 `reply-full-1` 即恢复 40 字引用与按预算注入；数据库列仍在，旧值未被改写，回退后旧代码会重新读取它（可能仍是升级前的值）。
 - 这一版没有迁移，不需要回滚数据库。
+
+## 94. 删除 Discord `/persona` 与 `/summary`（commands-prune-1，2026-11-22）
+
+### 94.1 范围
+
+Discord 侧的斜杠命令只保留 `/chat` `/model` `/reset` `/help` 四条。`/persona`（查看/设置频道层提示词）与 `/summary`（手动总结/只读查看）删除；后台的提示词页与摘要页不受影响。
+
+> 本节记录 `commands-prune-1` 当时的四条命令；下一版 `commands-prune-2` 又删除了 `/reset`（§95），现行只有 `/chat` `/model` `/help`。
+
+### 94.2 代码
+
+- `src/workers/discord/commands.ts`：`COMMANDS` 删掉 persona 与 summary 两段定义；删除 `isPersonaViewRequest`；`requiresManageGuild` 只剩 `/model`（set 路径）与 `/reset`（全路径）。
+- `src/workers/discord/handler.ts`：删除 persona 的 `upsertSlashSegment`/`handlePersonaSet`、summary 的 `runSummary` 与两套格式化/错误文案、对应 switch 分支和 help 行；`InteractionHandlerDeps.prompts` 一并删除（`src/workers/index.ts`、`src/node/main.ts` 的 handler 接线同步移除）。
+- 摘要能力仍保留在 core：后台「摘要」页的「重新总结」继续调用 `ChatService.summarize`，自动摘要与选择性补记不变；`src/workers/discord/ports.ts` 的 `ChatRunner.summarize/getSummary` 保留为窄接口，但 Discord 命令不再调用。
+
+### 94.3 测试与命令注册
+
+- 删除 `test/discord.summary.test.ts` 的 9 个 `/summary` 用例；`test/discord.handler.test.ts` 删除 `/persona set` 与 `/persona` 视图用例，help 断言只保留四条命令。
+- 部署后必须执行 `npm run register`（`scripts/register-commands.mjs`）重新 PUT 命令表，否则 Discord 客户端仍显示已删除的两条命令。
+
+### 94.4 验证与回滚
+
+- 验证：`npx tsc -p tsconfig.json --noEmit` 与 `npm run typecheck:web` 均 0；定向 `test/discord.handler.test.ts` 18 passed、`test/gateway.node.test.ts` 7 passed；全量主配置 109 files / 1981 passed，Node 配置 11 files / 150 passed + 2 skipped（比上一版少的 26 条就是删掉的 persona/summary 用例）。
+- 构建：`npm run build:web` 仍是 `dist/web/assets/index-C8kHrBCM.js` 487.69 kB（gzip 137.93 kB）、`index-C1MPGUiP.css` 27.96 kB；`npm run build:node` 为 `dist/server.mjs` 664.2 kB。
+- 门牌 `src/workers/gateway/engine.ts:136 GATEWAY_BUILD = 'commands-prune-1'`；`test/gateway.node.test.ts:229` 同步。
+- 回滚：镜像退回 `memory-unlimited-1` 即恢复两条命令；数据库无变化（无新迁移，总数仍 45），但 Discord 侧命令表需再跑一次 `npm run register` 才会恢复显示。
+
+## 95. 删除 Discord `/reset`（commands-prune-2，2026-11-22）
+
+### 95.1 范围
+
+Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`（清空本频道消息与长期记忆摘要）删除；后台的提示词页、摘要页与「删除摘要」不受影响。核心 `ChatService.reset` 与 `ConversationStore.clear` 仍保留，但 Discord 侧不再有触发入口，也没有新增后台重置入口。
+
+### 95.2 代码
+
+- `src/workers/discord/commands.ts`：`COMMANDS` 删掉 `reset` 定义；`requiresManageGuild` 只剩 `/model` 的 set 路径。
+- `src/workers/discord/handler.ts`：删除 `/reset` 的 switch 分支与 help 行；help 现在只列三条命令。
+- `src/workers/discord/ports.ts`：`ChatRunner` 删除 `reset(key)`，只保留 `run` 与后台摘要用的 `summarize/getSummary`。
+- `test/discord.handler.test.ts`：删除「有权限/无权限」与「频道隔离」两个 `/reset` 用例；help 断言保留三条命令并显式断言不含 `/reset`。测试 spy 不再实现 `reset`。
+
+### 95.3 验证与命令注册
+
+- `npx tsc -p tsconfig.json --noEmit` 与 `npm run typecheck:web` 均 0；定向 `test/discord.handler.test.ts` 16 passed。
+- 全量：主配置 109 files / 1979 passed；Node 配置 11 files / 150 passed + 2 skipped（比上一版少的 2 条就是删掉的 `/reset` 用例）。
+- 构建：`dist/web/assets/index-C8kHrBCM.js` 487.69 kB（gzip 137.93 kB）、`index-C1MPGUiP.css` 27.96 kB；`dist/server.mjs` 663.6 kB。
+- 门牌 `src/workers/gateway/engine.ts:136 GATEWAY_BUILD = 'commands-prune-2'`；`test/gateway.node.test.ts:229` 同步。
+- 部署后必须执行 `npm run register` 重新 PUT 命令表（三条），否则 Discord 客户端可能仍显示 `/reset`；PUT 是整表覆盖，旧命令会随之消失。
+- 回滚：镜像退回 `commands-prune-1` 并在 `npm run register` 后恢复四条命令；数据库无变化（无新迁移，总数仍 45）。
