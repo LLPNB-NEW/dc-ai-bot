@@ -457,8 +457,9 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
   | `/chat` | `prompt`(string, required) | 与模型对话 | 所有人 |
   | `/model` | `view`(bool) / `provider`(choice) / `model`(string) | 查看或设置本频道模型 | set 需 ManageGuild |
   | `/help` | — | 用法说明 | 所有人 |
+  | `/xiaoxue` | — | 打开小雪花面板：签到、资料、成就、抽奖、商店 | 所有人，仅自己可见 |
 
-  > 2026-11-22 `commands-prune-2`：`/reset` 已删除，现行为三条命令（§95）。
+  > 2026-11-22 `commands-prune-2`：`/reset` 已删除（§95）。2026-11-25 `achievement-1` 曾加过 `/checkin` `/profile` `/gacha` `/shop` `/buy`；`achievement-2` 把这五个入口合并成 `/xiaoxue` 面板（§97.4），现行为四条命令。
 - 无权限 → ephemeral（`flags: 64`）拒绝文案。
 
 ## 13. 安全模型
@@ -515,7 +516,7 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
 > **2026-11-22 `commands-prune-1`**：Discord 斜杠命令 `/persona` 与 `/summary` 已删除（§94）。摘要的手动入口
 > 改为后台「摘要」页的「重新总结」；核心 `summarize`/`getSummary` 仍保留，供后台与自动摘要使用。
 > 下面提到 `/summary` 命令的段落属于历史记录，不代表现行命令集。
-> **2026-11-22 `commands-prune-2`**：`/reset` 也已删除（§95），现行只有 `/chat` `/model` `/help`。
+> **2026-11-22 `commands-prune-2`**：`/reset` 也已删除（§95）。`achievement-2` 之后现行是 `/chat` `/model` `/help` 加 `/xiaoxue` 面板（§97.4）；旧五个成就命令已删除。
 >
 > **2026-10-25 三次改口径**：恢复自动摘要（阈值 20 轮＝40 条未总结消息）并注入 system，与全量历史并存
 > （见 §9）。摘要不再只剩手动路径：后台 `waitUntil` 触发，不占回复时延；system 里的【长期记忆摘要】段
@@ -6588,3 +6589,167 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 门牌 `src/workers/gateway/engine.ts:136 GATEWAY_BUILD = 'commands-prune-2'`；`test/gateway.node.test.ts:229` 同步。
 - 部署后必须执行 `npm run register` 重新 PUT 命令表（三条），否则 Discord 客户端可能仍显示 `/reset`；PUT 是整表覆盖，旧命令会随之消失。
 - 回滚：镜像退回 `commands-prune-1` 并在 `npm run register` 后恢复四条命令；数据库无变化（无新迁移，总数仍 45）。
+
+## 96. Discord 语音房点歌（music-natural-7，2026-11-24）
+
+### 96.1 需求与边界
+
+在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能选频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
+
+- 只在一个 guild 生效（`DISCORD_VOICE_GUILD_ID`）。默认语音频道仍由 `DISCORD_VOICE_CHANNEL_ID` 指定，但模型和后台都可以改到该 guild 里 bot 看得见的其他语音/舞台频道。
+- 歌曲来源是 QQ 音乐：单曲搜索与 vkey 播放地址、QQ 歌单链接/ID；另有 bot 自己的收藏歌单，存在本地 JSON 里。
+- 语音里只放歌，不说话（TTS 仍是独立的语音回复功能，见 §44、§90）。
+- 只支持 Node 自托管。语音连接需要常驻进程、UDP 和原生 Opus/DAVE 模块，Cloudflare Workers 跑不了；Workers 侧只装配空的音乐端口，聊天不下发 `music` 工具，`/api/music/*` 统一回 501。
+
+### 96.2 判断与聊天链路
+
+- `src/core/music/port.ts`：平台无关的端口契约。`MusicPort` 只有 `available(guildId)`、`describe(guildId)`、`execute(guildId, action)` 给聊天用；`status/join/leave/skip/stop/play/playPlaylist/createPlaylist/addPlaylistSong/deletePlaylist/deletePlaylistSong` 给后台用。这个文件不 import `node:*` 或 `@discordjs/voice`，Workers 可以安全引用类型。
+- `src/core/chat/context-tool.ts`：`buildContextTools(body, musicDescription)` 在描述非空时追加 `music` 工具。参数是 `action`（`play/playlist/skip/stop/queue/now/join/leave/mode`）以及可选的 `query`、`playlist`、`channelId`、`shuffle`、`repeat`（`off/one/all`）；`musicActionOf(calls)` 负责解析，字符串字段 trim 后截到 500 字，`shuffle` 只认布尔值（`false` 也保留），`repeat` 只认三个枚举，坏 JSON 或非法 action 返回 `null`。`mode` 没带任何有效模式字段时仍返回 `{ action: 'mode' }`，由服务端给出可读的失败提示。工具描述只留「语音房音乐控制。」和实时状态，什么时候调用、参数怎么填由预设里的「点歌」段负责。
+- `src/core/chat/service.ts`：只有上下文工具模式（`channel_memory_settings.context_tool = 1`）且 `deps.music.available(ctx.guildId)` 成立时，才读取 `describe()` 并挂上 `music` 工具；system 不再写音乐提示，预设的「点歌」段随整份预设进入 `context` 工具描述。没接线、没配置或不是本服时，工具表与 system 与没有这个功能时逐字相同。
+- 执行顺序：第一段流结束后先解析 `music` 调用并执行 `execute()`；同一轮不再处理 `draw_image` / 音频工具，避免模型既点歌又画图。执行结果只写日志（`音乐工具 action=… shuffle=… repeat=… query=… playlist=… ok=…`），不直接当正文；参数会截到 120 字，足以判断模型到底传了什么。
+- 若模型只调了 `music`、正文为空，会再补交付一次：第二次请求只带 `story_reply`，并把「系统已执行音乐操作：<结果>」作为提示，让主模型用角色口吻回应用户；第二次仍空时直接把执行结果当正文，保证不会落到空回重试而重复点歌。
+- 音乐操作失败不会炸掉回复：端口异常会转成可读的 `ok:false` 文案，聊天照常继续。
+- 随机意图兜底：模型偶尔把「随机播放这个歌单」只解析成 `action=playlist` 而漏掉 `shuffle`，歌单就按原顺序入队。现在只要调用是 `play` / `playlist` / `mode`、`shuffle` 未给出，且用户原话含「随机」，`src/core/chat/service.ts` 的 `wantsShuffle()` 就会补成 `shuffle=true`；原话里是「不要随机」「别随机」「关闭随机」这类否定说法时不补。
+- 网关有自己的一份 ChatService：`src/workers/gateway/engine.ts` 的 `#handleMessage` 不经过 `src/node/main.ts` 的 `createRequestHandlers`，必须通过 `GatewayEngineHost.musicPort` 懒取 `MusicPort` 并传给 `createChatService({ music })`；`src/node/gateway.ts` 把 `NodeGatewayOptions.musicPort` 透传进 host，`src/node/main.ts` 用 `musicPort: () => music ?? undefined` 接上。漏了这一步，模型看不到 `music` 工具，预设里的兜底话术会让它回答「没有点歌插件」；`src/core/chat/service.ts` 的排障行有 `music=on/off` 可以确认这一轮到底有没有下发。
+
+### 96.3 音乐服务与歌单
+
+- `src/node/music/service.ts`：`MusicService` 实现 `MusicPort`。固定 guild；默认频道取 `DISCORD_VOICE_CHANNEL_ID`，`join(channelId)` 可以换到任意可见语音频道（换频道先销毁旧连接）。`joinVoiceChannel({ selfDeaf: true, selfMute: false })`，`createAudioPlayer` 串行播放；ffmpeg 把 QQ 音乐流转成 Ogg/Opus（`-c:a libopus -b:a 96k -ar 48000 -ac 2 -f ogg`），`createAudioResource(..., { inputType: StreamType.OggOpus })` 直接交给语音连接。
+- 队列元素是 `{ song, url? }`：单曲点歌时立即解析播放地址，QQ 歌单批量入队时先留空，轮到再解析；每首歌带 generation，跳过之后旧解析结果不会继续 spawn 播放器。播完的曲目进 `history`；`repeat=all` 在队列播空后用 `history` 重排，随机模式下每轮重新洗牌；`repeat=one` 把刚播完的曲目放回队首；手动切歌的曲目只进历史，不会在单曲循环下原地重播。开启随机只洗还没播的队列，不打断当前曲目。队列空 5 分钟后自动退房；`stop` 清空队列、历史并退房。`skip` 走单独的 `skipPlayback()`，切歌时会临时跳过单曲循环。
+- `describe(guildId)` 给模型的是短状态：是否已连接、当前曲目、队列长度、可见语音频道、收藏歌单；不附调用说明，判断规则在预设的「点歌」段。
+- 语音网关 WebSocket 仍必须经代理：`src/node/music/ws-proxy.ts` 在 `@discordjs/voice` 之前把 `ws` 的构造器换成带 `HttpsProxyAgent` 的版本；`service.ts` 用 `await import('@discordjs/voice')` 保证补丁先执行。代理地址取 `HTTPS_PROXY`/`HTTP_PROXY`，没有代理时不做任何改动。语音 UDP 走 Discord 在 voice READY 里下发的 IP，不经过这个代理。
+- `src/node/music/qq-music.ts`：`search/find/resolve` 依次用 M800、M500、C400 取地址，HEAD 2xx 才算可播；VIP 无 Cookie 时给可读提示。vkey 的 `filename` 必须用搜索/歌单返回的 `media_mid`（没有时回退 `strMediaMid`，再回退 `songmid`）：用 `songmid` 当文件名虽然也能拿到 purl，但 QQ CDN 会返回 404，表现为「没找到能播放的」。新增 `playlist(ref)` 解析 QQ 歌单：支持 `disstid=` / `id=` 链接、`/playlist/<数字>` 与裸数字，接口是 `c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`。QQ 返回的歌单名/歌名里可能带 `&#10049;` 这类数字实体，解析时统一解码，后台与聊天里不显示原始实体。`setCookie(cookie, uin?)` 让扫码登录成功后立即替换登录态，不用重启。
+- `src/node/music/qq-login.ts`：手机 QQ 扫码登录。流程是 `ptqrshow` 取二维码与 `qrsig` -> `ptqrlogin` 轮询（66 未扫、67 已扫待确认、65 过期、68 拒绝、0 成功）-> `check_sig` 取 `p_skey` -> `graph.qq.com/oauth2.0/authorize` 取 `code` -> `musicu.fcg` 的 `QQConnectLogin.LoginServer/QQLogin` 换 `musickey`，最后拼成 `uin` / `qqmusic_uin` / `qm_keyst` / `qqmusic_key`。`check_sig` 有时只回 302 和 `pt_oauth_token`，没有 `p_skey`；这时最多跟 5 跳 qq.com 重定向，沿途收 Cookie，若 Location 直接带 `code` 就跳过 `authorize`。CookieJar 的空值不覆盖已有非空值，避免跳转链后段把有效 `p_skey` 清掉。`hash33` 必须保留：`ptqrtoken` 用初始 0，`g_tk` 用 5381；`auth_time` 取整到秒。二维码 180 秒有效，内存里最多同时保留 3 个会话；Cookie 只在服务端使用，`poll` 的结果永远不会带回浏览器。
+- `src/node/music/qq-cookie.ts`：扫码成功后把 Cookie 写到 `dirname(env.dbPath)/qq-music-cookie.json`（生产是 `/data/qq-music-cookie.json`），临时文件 + rename，文件权限 600；坏文件只 warn 后当未登录，不阻塞启动。
+- `src/node/music/playlists.ts`：收藏歌单存在 `dirname(env.dbPath)/music-playlists.json`（生产是 `/data/music-playlists.json`）。写盘先写同目录临时文件再 rename；同名歌单拒绝创建，同一首歌不重复加入；删歌用 0 基下标。
+- `src/node/music/settings.ts`：随机/循环模式存在 `dirname(env.dbPath)/music-settings.json`（生产是 `/data/music-settings.json`），结构是 `{ shuffle, repeat }`。缺文件或坏 JSON 回默认 `{ shuffle: false, repeat: 'off' }`，`repeat` 只接受 `one`/`all`，其它值回 `off`；写入同样是临时文件 + rename、权限 600。
+- `src/node/main.ts`：先建 gateway（`onVoiceEvent` 用闭包引用 music），只有 `DISCORD_VOICE_GUILD_ID` 与 `DISCORD_VOICE_CHANNEL_ID` 都非空才 `createMusicService`；`createMusicService` 现在是 async，启动时先读 Cookie 文件，读不到再回退 `QQ_MUSIC_COOKIE`，然后把实例同时交给 `createChatService` 与 `createAdminApp`。普通消息不再有 `onMessage` 拦截，所有点歌判断都在模型侧完成。停机时 `await music.shutdown()`，再停 gateway。
+
+### 96.4 后台音乐控制卡
+
+- 后台频道列表只收 Discord 的语音（type 2）与舞台（type 13）频道，按 position 排序；公告频道（type 5）不当作语音频道。
+- `src/workers/http/music-routes.ts`：`registerMusicRoutes(app, music)`。没接线时整组 `/api/music/*` 回 501 `{ error: 'MUSIC_UNAVAILABLE' }`；坏 body/空字段回 400 `{ error: 'BAD_REQUEST' }`；音乐服务自己的失败仍是 200 + `{ ok: false, message }`，前端要展示原因而不是再包一层 HTTP 错误码。
+- 路由：`GET /api/music/status`；`POST /join {channelId?}`、`/leave`、`/skip`、`/stop`、`/play {query}`、`/playlist {ref}`、`/mode { shuffle?, repeat? }`；`GET/POST /api/music/playlists`；`POST /api/music/playlists/:id/songs {query}`；`DELETE /api/music/playlists/:id/songs/:index`；`DELETE /api/music/playlists/:id`；扫码登录用 `POST /api/music/login/qr` 取二维码，`GET /api/music/login/qr/:id` 轮询。扫码接口失败：开始失败 502 `QR_LOGIN_FAILED`，轮询异常仍是 200 + `{ status: 'error', message }`。
+- `web/src/pages/MusicPage.tsx`：后台新增「音乐」标签页，10 秒轮询（页面隐藏时暂停）。最上面是「QQ 音乐登录」卡：未登录时显示扫码按钮，取到二维码后每 1.5 秒轮询，成功后提示并刷新状态；已登录时显示「已登录」，可以播放 VIP 歌。下面可以看连接状态、当前曲目与队列，选语音频道或手填频道 ID 进/切房，退房、刷新、点歌、跳过、停止；手动控制区有「随机播放」开关和「不循环/单曲循环/列表循环」下拉，正在播放卡会显示当前模式；可以粘贴 QQ 歌单链接/ID 播放；收藏歌单区支持新建（名字 + 可选 QQ 来源）、播放、删除、按歌名加歌。
+- 未启用时页面仍渲染控制项，点击会显示「当前部署没有启用语音房音乐」；这是可接受的降级提示。
+
+### 96.5 配置与数据
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `DISCORD_VOICE_GUILD_ID` | 是 | 允许点歌的服务器 ID |
+| `DISCORD_VOICE_CHANNEL_ID` | 是 | 默认语音频道 ID；聊天/后台可改到其他可见语音频道 |
+| `QQ_MUSIC_COOKIE` | 否 | QQ 音乐账号 Cookie；扫码登录不可用时的回退，VIP 歌需要，只进 `.env`，不要提交 |
+| `QQ_MUSIC_UIN` | 否 | 账号 uin；缺省从 Cookie 的 `uin`/`qqmusic_uin` 解析 |
+| `FFMPEG_PATH` | 否 | 缺省用镜像里的 `ffmpeg` |
+
+两个 Discord ID 任一为空时只打一行「语音房点歌不启用」，bot 其余功能不受影响。§96 本身没有新迁移；§97 另加了 5 个，迁移总数 50。队列与播放历史只在进程内存里，重启即清空；收藏歌单在 `/data/music-playlists.json`，随机/循环模式在 `/data/music-settings.json`，扫码得到的 Cookie 在 `/data/qq-music-cookie.json`，都随数据卷保留。启动时 Cookie 文件优先于 `QQ_MUSIC_COOKIE`；扫码成功会立即替换内存登录态并写文件。
+
+### 96.6 已知边界
+
+- 没有硬命令兜底：模型不调用 `music` 工具就不会点歌。上下文工具模式关闭、模型未按提示调用、或工具参数解析失败时，用户会得到普通聊天回复。
+- 没有点歌权限分级，任何能发消息的成员都能让 bot 点歌/切歌/停止；需要限制时应在 Discord 频道权限层做。
+- 频道列表来自 Discord REST，缓存 5 分钟；bot 没有「查看频道」权限时列表为空，只能用后台手填频道 ID 或默认频道。
+- 不做暂停/继续、进度跳转、音量调节、歌词和多 guild 同时播放。
+- 随机只打乱当前与后续队列，不打断正在播放的曲目；列表循环用的历史只在本轮内存里，重启或 `stop` 后清空。
+- 随机/循环是单实例的全局设置，不按频道或用户区分；两个频道同时点歌会共用同一个播放队列。
+- 扫码登录只做手机 QQ：微信扫码和 QQ 音乐 App 扫码（MQTT 长连接）没有实现；二维码 3 分钟有效，服务重启后未完成的扫码会话会丢，需要重新点一次。
+- 收藏歌单是单实例本地 JSON，不支持多副本并发写；QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
+- 随机意图兜底只认中文原话里的「随机」和「不要/不用/别/取消/关闭/关掉/停止 + 随机」这几种否定写法；用户用英文 `shuffle` 或更绕的说法时，仍要靠预设让模型自己把 `shuffle=true` 传对。兜底只在 `shuffle` 完全没给时生效，不会覆盖模型明确给出的 `false`。
+- 后台目前没有「查看歌单明细」与「删除歌单内单曲」的 UI；删除单曲的 HTTP 端点已经存在。
+- 同一 bot token 不能双开语音网关；DAVE 端到端加密仍依赖 `@snazzah/davey` 的 Linux 原生模块。
+
+### 96.7 验证
+
+- 定向测试：`test/node.music.test.ts` 10 passed（QQ 搜索/vkey、`media_mid` 文件名、歌单解析、PlaylistStore、MusicSettingsStore）；`test/node.qq-login.test.ts` 7 passed（hash33、ptuiCB、完整扫码换 Cookie、`check_sig` 跳转、直接带 code、过期/拒绝）；`test/node.qq-cookie.test.ts` 2 passed（保存/读取、坏文件）；`test/admin.music.test.ts` 8 passed（501/参数/端口透传/扫码/模式）；`test/chat.context-tool.test.ts` 28 passed（工具表、参数、`musicActionOf`、模式解析）；`test/chat.service.test.ts` 164 passed（含自然语言点歌、补交付与随机意图兜底）；`test/admin.crud.test.ts` 39 passed（路由清单）。
+- 全量：主配置 112 files / 2017 passed；Node 配置 15 files / 174 passed + 2 skipped；`typecheck` 与 `typecheck:web` 均通过。
+- 构建：`dist/server.mjs` 869.5 kB；`dist/web/assets/index-CXDx4WUG.js` 552.8 kB、`index-Ds8am8LU.css` 30.9 kB；门牌 `achievement-4`。
+- 随机歌单兜底：模型只调 `action=playlist` 而漏 `shuffle` 时，`src/core/chat/service.ts` 按用户原话里的「随机」补 `shuffle=true`；否定说法不补，模型明确给 `false` 时不覆盖。执行日志带 `shuffle` / `repeat` / `query` / `playlist`。`test/chat.service.test.ts` 覆盖该分支。
+- 提示词：自 `music-natural-4` 起点歌判断规则从代码移到预设「点歌」段，代码只保留工具描述与实时状态；重新导入酒馆预设会整层覆盖提示词，部署时需要把该段补回。
+- 扫码登录：手机 QQ 扫码换 Cookie 的协议由 `test/node.qq-login.test.ts` 的 mock 覆盖；Cookie 文件读写与 600 权限由 `test/node.qq-cookie.test.ts` 覆盖。真实扫码属于部署环境验证，不在仓库记录。
+- 后台与播放链路：`status`、进/退房、收藏歌单创建/加歌/播放/删除、随机/循环模式由上述定向测试覆盖；真实 Discord 语音房验收不在仓库记录。
+
+### 96.8 回滚
+
+- 镜像退回上一版 `music-natural-6` 时，随机/循环、后台控件与扫码登录都在，但没有「用户说了随机、模型漏传 shuffle」的兜底，日志也不带 `shuffle`/`repeat`/`query`/`playlist` 参数；随机歌单仍要靠模型自己把参数传对。再退回 `music-natural-5` 时，`music` 工具没有 `mode` 参数，后台也没有随机/循环控件；再退回 `music-natural-4` 时，网关没有把音乐端口传给自己的 `ChatService`，模型会按兜底话术说放不了歌；退回 `music-natural-3` 时点歌提示还在代码里，扫码登录可用；退回 `music-natural-2` 是自然语言点歌但没有扫码登录；退回 `voice-music-2` 则回到旧的硬命令点歌。没有数据库迁移需要回滚，收藏歌单与 `qq-music-cookie.json` 都可以留着。
+- 若只是不想用：清空 `DISCORD_VOICE_GUILD_ID` 或 `DISCORD_VOICE_CHANNEL_ID` 后重启，音乐服务不初始化，gateway 仍正常聊天；后台音乐页显示未启用。
+
+
+## 97. 成就、雪花与身份组商店（achievement-4，2026-11-25）
+
+### 97.1 需求与边界
+
+给 bot 加一套按服务器隔离的成长系统：达到条件解锁成就，成就可发雪花与 Discord 身份组；每天签到领雪花；雪花可以抽奖，也可以在商店买身份组；后台可以增删成就、条件、奖池与商品。所有经济与身份组操作必须可审计、可重试、幂等，不能拿模型自由生成的文本当交易凭据。
+
+- 成就、钱包、商店、抽奖都按 guild 隔离；同一个 bot 在多个服务器里互不影响。
+- 玩家侧：唯一的成就入口是 `/xiaoxue` 面板，按钮里完成签到、看资料/成就、抽奖、逛商店与确认购买；自然语言只负责只读查询与免费签到（`achievements` 工具的 `status/checkin/shop`）。模型不能抽奖、不能购买、不能直接加减雪花。
+- 身份组默认永久；商店商品可以设 7/30/90 天之类的期限，到期自动摘除；同一角色有多个来源时，只有最后一个有效来源消失才真正移除。
+- 条件用固定模板库，不执行用户代码；外部玩法可以用带 `eventId` 的进度上报接口加自定义进度。
+- 只支持 Node 自托管：身份组发放需要 Discord REST 与常驻进程的到期清扫；Workers 侧未装配成就端口，后台接口统一回 501。
+
+### 97.2 数据与条件
+
+- `migrations/0046_achievements.sql`：`achievement_settings`（guild 级时区/签到/抽奖/重复成就折算/公告频道）、`achievements`、`achievement_conditions`、`achievement_users`、`achievement_channel_stats`、`achievement_keyword_stats`、`achievement_unlocks`、`achievement_custom_progress`、`achievement_progress_events`。同一迁移给 `messages(guild_id, user_id, role)` 加索引，并从历史消息回填发言数与频道/关键词统计；老服务器不用从零开始。
+- `migrations/0047_wallet_checkin.sql`：`wallet_ledger`（每次增减都记余额快照与原因）、`checkins`（主键 guild+user+day，天然幂等）。
+- `migrations/0048_gacha_shop.sql`：`gacha_items`、`gacha_rolls`、`shop_items`、`role_grants`（`pending/granted/failed/revoked/expired` 状态机）。
+- `migrations/0049_achievement_panel.sql`：只给 `achievement_settings` 加 `panel_json TEXT NOT NULL DEFAULT '{}'`，存面板标题、简介、页脚和按钮外观；旧行由服务层按默认值补齐。
+- `migrations/0050_achievement_condition_description.sql`：只给 `achievements` 加 `condition_description TEXT NOT NULL DEFAULT ''`，存后台填写的自定义解锁条件说明；旧行空串，服务层与面板按「没有说明」处理。玩家侧只在成就解锁后看到这句话，未解锁仍完全隐藏。
+- `src/core/achievements/types.ts`：`AchievementDefinition`、`AchievementDefinitionInput` 与玩家进度行都带 `conditionDescription`；`description` 仍是后台备注，不冒充条件说明。13 种条件 `messages`、`channel_messages`、`keyword_messages`、`member_days`、`has_role`、`checkin_count`、`checkin_streak`、`snowflakes_earned`、`snowflakes_spent`、`gacha_rolls`、`achievements_unlocked`、`manual`、`custom_progress`。一条成就的多条条件按 `matchMode=all/any` 组合；`has_role` 看 `key` 里的角色 ID，`manual` 只能后台发放，`custom_progress` 看 `key` 对应的进度。
+- `src/workers/db/achievement-store.ts`：把配置、成就/条件、用户、统计、账本、签到、抽奖、商店、发放记录都收在一个仓储里。发言统计一次 `batch` 写完（用户、频道、关键词），`SqlDatabase.batch` 在 Node 侧就是同一个事务。
+- 默认值：时区 `Asia/Shanghai`，签到基础 10 雪花，连签每天 +2，封顶 +20（单日最多 30）；抽奖 100 雪花/次，保底 20 抽；重复成就折算 50 雪花；公告频道为空表示不公告。后台可按 guild 改这些值。
+
+### 97.3 签到、抽奖与商店
+
+- 签到按 guild 时区算自然日：第一次是基础奖励，昨天签过则连签 +1 并加 `streakStep`，断签重置为 1；`checkins` 的唯一键保证同一天只成功一次。签到没有后台定时器，用户发命令或聊天里触发时才结算。
+- 雪花每次变化都写 `wallet_ledger`（delta、balanceAfter、reason、createdAt）；后台手动加减也走同一本账。余额不会出现负数。
+- 抽奖先扣 `gachaCost` 再按权重抽；保底计数到 `pityThreshold` 时强制至少出成就/身份组，抽出稀有结果后清零。奖池类型是 `snowflakes/achievement/role/empty`，可以设库存与权重；重复成就按商品自己的 `duplicateSnowflakes`（0 则用全局值）折雪花。
+- 商店商品有价格、角色、期限、库存与上下架。购买顺序是校验余额与库存 -> 扣雪花 -> 扣库存 -> 调 Discord 发角色；发角色失败会退回雪花并恢复库存，返回可读失败，同时在 `role_grants` 留一条 `failed` 记录供后台重试。抽奖抽到角色但发放失败时不退抽奖费，但同样保留失败记录可重试。
+- 身份组发放前先写 `pending`，成功改 `granted`，失败改 `failed` 并记错误；后台可以按记录重试。到期清扫每 10 分钟跑一次：`listExpiredGrants` 找过期记录，若同角色还有别的有效来源就只把这条标 `expired`，否则先调 Discord 移除再标记；移除失败保留原状态，下一轮继续试。
+- Discord 侧硬约束：bot 必须有「管理身份组」，目标角色必须严格低于 bot 的最高角色，`@everyone` 或高于 bot 的角色会 403；成员不在服务器时 404。后台角色列表会标 `assignable=false`，仍允许手填 ID。
+
+### 97.4 单指令面板与聊天
+
+- `src/workers/discord/commands.ts`：只保留 `/chat`、`/model`、`/help` 和新增的 `/xiaoxue`；旧的 `/checkin`、`/profile`、`/gacha`、`/shop`、`/buy` 全部删除。注册脚本仍直接 import `COMMANDS`，启动时 PUT 全局命令，Discord 端旧命令随整表覆盖消失，日志会打「已同步 N 条斜杠命令」。
+- `/xiaoxue`：先回 type 5 + flags 64 的仅自己可见 defer，再在 `ctx.waitUntil` 里读配置与资料，PATCH `@original` 成主面板。面板是一个 embed 加一行最多 5 个按钮；按钮来自 `panel.buttons`，按 `order` 升序、过滤掉 `enabled=false` 的项。
+- 组件交互：handler 接受 `MESSAGE_COMPONENT`（type 3），先回 type 6 deferred update，再在 `ctx.waitUntil` 里执行并 PATCH 原消息。`custom_id` 形如 `xiaoxue:<action>:<userId>[:<itemId>]`；action 是五个功能之一，另加 `home`、`shop-select`、`shop-buy`。handler 校验点击者与 `userId` 一致，不一致只回 ephemeral「这个面板不是你的」。
+- 视图：签到/抽奖直接执行并显示结果；资料显示雪花、签到、已解锁成就数、发言；成就列表**只显示已解锁**的名称与日期，未解锁成就的名称和条件一律不展示，保留「以后突然解锁」的惊喜感；已解锁条目若填了自定义条件说明，会在名称与日期下缩进显示，未解锁行不显示该说明；商店先出商品下拉（最多 25 件），选中后进详情，必须再点「确认购买」才调 `buy`，避免误扣雪花。所有结果页都带「返回面板」。
+- 超时：主面板与组件都在 3 秒内应答，真正的数据库与 Discord 角色操作放在 `ctx.waitUntil`；任何失败都转成中文 embed，不会把异常抛给 Discord。
+- `src/core/chat/context-tool.ts`：上下文工具模式且成就端口可用时追加 `achievements` 工具，参数只有 `action`，枚举 `status/checkin/shop`；描述是「雪花与成就查询。」加实时状态。
+- `src/core/chat/service.ts`：第一段流结束后执行；音乐动作优先，音乐非空时不再执行成就。`checkin` 调真实用户 ID，同一天重复调用由数据库拒绝；`shop` 只格式化商品列表并提示用户打开 `/xiaoxue` 面板购买；`status` 读资料。执行结果只写日志，正文为空时和音乐一样补交付一次，第二次仍空就用执行结果当正文。空回重试条件包含「本轮没有成就动作」，避免重复签到。
+- 预设不再由代码注入成就规则；生产预设的 `global` 与常用频道层各加一段「雪花与成就」，写明什么时候调 `status/checkin/shop`、抽奖和购买必须让用户自己在 `/xiaoxue` 面板里点。
+
+### 97.5 后台
+
+- `src/workers/http/achievement-routes.ts`：`registerAchievementRoutes(app, achievements)`，共 20 条路由。没装配端口时整组回 501 `{ error: 'ACHIEVEMENTS_UNAVAILABLE' }`；缺参数/坏输入回 400；业务异常回 500 `{ error: 'ACHIEVEMENTS_FAILED' }`；服务自己的拒绝仍是 200 + `{ ok:false, message }`。
+- 概览与配置：`GET /api/achievements?guildId=` 返回 `config/achievements/gacha/shop`；`PUT /api/achievements/config`。配置里的 `panel` 是 `{enabled,title,description,footer,buttons}`，五个按钮各有 `feature/label/enabled/order`；服务端用 `normalizePanelConfig` 补齐缺项、截断文字并按 order 排序，坏 JSON 回默认，不会把面板弄崩。
+- 成就：`POST /api/achievements`、`PUT/DELETE /api/achievements/:id`，请求体带 `name/description/conditionDescription/roleId/rewardSnowflakes/matchMode/conditions/enabled/sort`；抽奖：`POST /api/achievements/gacha`、`PUT/DELETE /api/achievements/gacha/:id`；商店：`POST /api/achievements/shop`、`PUT/DELETE /api/achievements/shop/:id`。
+- 用户：`GET /api/achievements/users?guildId=&query=`、`GET /api/achievements/users/:userId`、`POST .../adjust {delta,reason}`、`POST .../grant {achievementId}`、`POST .../roles {roleId,durationDays}`、`DELETE .../roles/:roleId`。
+- 身份组：`GET /api/discord/roles?guildId=` 返回服务器角色与 `assignable`；`POST /api/achievements/roles/:grantId/retry` 补发。
+- 自定义进度：`POST /api/achievements/progress {guildId,userId,key,delta,eventId}`，同一 `eventId` 只记一次。
+- `web/src/pages/AchievementsPage.tsx`：新增「成就」标签页，顶部填服务器 ID（存 `localStorage` 的 `achievements.guildId`），五个分页：设置、成就、抽奖、商店、用户。设置页的「成就面板」区可改总开关、标题、简介、页脚，以及五个按钮的显示、文字和顺序，保存仍走同一个 `PUT /api/achievements/config`。成就编辑表单新增「解锁条件说明（解锁后显示）」，最多 300 字；原「描述」改为后台备注，列表会同时显示两段文字。角色输入从 `GET /api/discord/roles` 下拉，拿不到时可以手填；写操作统一 busy/错误/提示，删除前确认。用户列表显示余额、连签、签到数、发言数、抽奖次数，点开看解锁、发放记录与账本。
+- Workers 没有 `achievements` 端口：后台页仍会渲染，接口回 501，聊天不下发 `achievements` 工具。
+
+### 97.6 运维与边界
+
+- 没有新增环境变量；所有配置都在 `achievement_settings` 里按 guild 存。没有新增本地 JSON 文件；数据全在 SQLite。
+- 迁移总数从 45 变成 50（`0046`–`0050`）。`0046` 会在有历史消息的库上回填发言统计，第一次启动可能比平时慢；之后是增量。`0049` 与 `0050` 都只加列，不改旧数据。
+- 到期身份组清扫是 Node 进程内的 10 分钟定时器，进程停着的时候不摘除；重启后会继续扫。没有通用的 cron，签到也不做定时补发。
+- 公告可留空；留空时解锁与购买只给当事人回复，不往频道发消息。
+- 身份组重试不会重复扣款：扣款与发放记录是两笔账，重试只补 Discord 角色。
+- 成就条件只在用户产生发言/签到/抽奖/购买/后台发放/进度上报时重新求值；没有后台批量重算按钮。改条件后，下一次事件触发时才按新条件判断。
+- 后台删除成就不会回收已经发出的雪花与身份组；需要回收时手动调账/撤销角色。
+
+### 97.7 验证
+
+- `test/node.achievements.test.ts` 5 passed（签到纯函数、发言解锁与同日签到幂等、抽奖扣费与保底计数、商店发放失败退款与库存恢复/重试、面板配置存取，并断言聊天描述只报已解锁数量、不泄露未解锁名称，以及进度行带回 `conditionDescription`）；`test/node.migrate.test.ts` 26 passed（50 个迁移全部执行、第二次全 skipped）。
+- `test/admin.achievement.test.ts` 6 passed（20 端点 501、概览、参数校验、CRUD、用户操作、错误映射，配置含 `panel`，成就含 `conditionDescription`）；`test/admin.crud.test.ts` 39 passed（§97 路由清单）；`test/discord.handler.test.ts` 20 passed（`/xiaoxue` defer、组件资料/签到、商店选择与购买、非本人面板、未装配与关闭）；`test/achievements.panel.test.ts` 6 passed（配置归一化、视图按钮、成就进度、商品详情与 custom_id 往返，并断言已解锁显示自定义说明、未解锁不显示）；`test/chat.service.test.ts` 164 passed（含成就工具下发、签到补交付、商店只读、端口不可用不下发）。
+- 全量：主配置 112 files / 2017 passed；Node 配置 15 files / 174 passed + 2 skipped。`npm run typecheck` 与 `npm run typecheck:web` 均 exit 0。
+- 构建：`dist/server.mjs` 869,528 字节（849.1 kB）；`dist/web/assets/index-CXDx4WUG.js` 552,789 字节（gzip 151.61 kB）、`index-Ds8am8LU.css` 30,929 字节（gzip 5.28 kB）；门牌 `achievement-4`。
+- 迁移兼容：`0049` 只给 `achievement_settings` 加 `panel_json`，旧行由服务层补默认面板；`0050` 只给 `achievements` 加 `condition_description`，旧行补空串。两列都不改旧数据。
+- 真实 Discord 的 `/xiaoxue` 面板点击（签到、抽奖、商店购买、按钮顺序）与聊天里的 `achievements` 工具不在自动化范围内，部署后需用普通账号各验一次；自动化测试只覆盖处理器与视图构造。
+
+### 97.8 回滚
+
+- 镜像退回 `achievement-3` 时，面板仍只显示已解锁成就，聊天描述也仍只报已解锁数量；`condition_description` 列保留但旧版不读，已解锁条目不会显示自定义条件说明，未解锁成就仍隐藏，数据库不用动。再退回 `achievement-2` 时，「成就」页会重新显示未解锁成就的名称与条件，聊天描述也会透露进行中的条件；数据库不用动。再退回 `achievement-1` 时，`/xiaoxue` 面板与 `panel_json` 读写不存在，启动同步会把命令表换回旧的 `/checkin` `/profile` `/gacha` `/shop` `/buy`；数据库里 `0049` 加的列会保留，旧版不读它，也不会报错。再退回 `music-natural-7` 时，成就/签到/抽奖/商店的代码、后台页和斜杠命令都不存在，但 0046–0050 的表与数据保留；旧版不会读这些表。需要彻底回退时先备份 SQLite，再按 `0050` -> `0049` -> `0048` -> `0047` -> `0046` 逆序删列/表/索引；不建议在还有玩家数据时直接删。
+- 只想停用功能：不要清空 `achievement_settings`，也不要把数据库降级；把后台面板总开关关掉，`/xiaoxue` 只回一句「管理员已关闭」；把预设里的「雪花与成就」段停用，聊天就不会再教模型调用。要连命令一起停，需要撤掉 bot 的「管理身份组」并在 Discord 端删除 `/xiaoxue`，或直接回滚镜像。
+- 身份组发放失败不会自动扣第二次款；回滚前先到后台「用户」里把 `failed/pending` 记录处理掉，避免旧版不再提供重试入口。
