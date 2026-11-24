@@ -79,11 +79,13 @@ export type GatewayOpcodeValue = (typeof GatewayOpcode)[keyof typeof GatewayOpco
 export const GATEWAY_INTENTS_MINIMAL = 4608;
 
 /**
- * 默认档 = GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT(1<<15=32768) = 37376。
+ * 默认档 = GUILD_MESSAGES | DIRECT_MESSAGES | GUILD_VOICE_STATES | MESSAGE_CONTENT
+ * = 512 + 4096 + 128 + 32768 = 37504。
  * MESSAGE_CONTENT 是特权位：必须在开发者门户 Bot 页签开启 MESSAGE CONTENT INTENT，
  * 否则 IDENTIFY 会被 4014 拒绝；被拒后先降级到 0 只保在线，冷却到期自动回到这一档重试。
+ * GUILD_VOICE_STATES 是语音房 op4 的回执来源：没有它，joinVoiceChannel 等不到自己的 voice state。
  */
-export const GATEWAY_INTENTS_FULL = 37376;
+export const GATEWAY_INTENTS_FULL = 37504;
 
 /** 关闭码 4014：请求的 intents 未被允许（通常是门户里没开 MESSAGE CONTENT） */
 export const CLOSE_CODE_DISALLOWED_INTENTS = 4014;
@@ -542,8 +544,9 @@ function reduceDispatch(state: GatewayState, frame: GatewayFrame): GatewayReduct
     };
   }
 
-  if (frame.t === 'MESSAGE_CREATE') {
-    // 只把原始 d 往上抛：要不要回、发什么给模型都由 DO + ./message.ts 决定
+  if (frame.t === 'MESSAGE_CREATE' || frame.t === 'VOICE_STATE_UPDATE' || frame.t === 'VOICE_SERVER_UPDATE') {
+    // 只把原始 d 往上抛：消息要不要回由 DO + ./message.ts 决定；
+    // 语音事件由 Node 宿主的音乐服务转给 @discordjs/voice 的 adapter。
     return { state: sequenced, actions: [{ type: 'dispatch', name: frame.t, data: frame.d }] };
   }
 

@@ -13,9 +13,11 @@ import BackupPage from './pages/BackupPage';
 import ExecutorPage from './pages/ExecutorPage';
 import ReplyPage from './pages/ReplyPage';
 import VoicePage from './pages/VoicePage';
+import MusicPage from './pages/MusicPage';
 import ErrorsPage from './pages/ErrorsPage';
 import TimeoutsPage from './pages/TimeoutsPage';
 import QqPage from './pages/QqPage';
+import AchievementsPage from './pages/AchievementsPage';
 
 type Phase = 'checking' | 'anonymous' | 'authed';
 type Tab =
@@ -28,12 +30,14 @@ type Tab =
   | 'backup'
   | 'executor'
   | 'voice'
+  | 'music'
   | 'reply'
   | 'timeouts'
   | 'errors'
   | 'keys'
   | 'logs'
-  | 'qq';
+  | 'qq'
+  | 'achievements';
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'prompts', label: '提示词' },
@@ -45,12 +49,14 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'backup', label: '备份' },
   { id: 'executor', label: '执行器' },
   { id: 'voice', label: '语音' },
+  { id: 'music', label: '音乐' },
   { id: 'reply', label: '回复' },
   { id: 'timeouts', label: '超时' },
   { id: 'errors', label: '故障' },
   { id: 'keys', label: '供应商密钥' },
   { id: 'logs', label: '实时日志' },
   { id: 'qq', label: 'QQ' },
+  { id: 'achievements', label: '成就' },
 ];
 
 export default function App() {
@@ -108,12 +114,14 @@ export default function App() {
         {tab === 'backup' ? <BackupPage /> : null}
         {tab === 'executor' ? <ExecutorPage /> : null}
         {tab === 'voice' ? <VoicePage /> : null}
+        {tab === 'music' ? <MusicPage /> : null}
         {tab === 'reply' ? <ReplyPage /> : null}
         {tab === 'timeouts' ? <TimeoutsPage /> : null}
         {tab === 'errors' ? <ErrorsPage /> : null}
         {tab === 'keys' ? <KeysPage /> : null}
         {tab === 'logs' ? <LogsPage /> : null}
         {tab === 'qq' ? <QqPage /> : null}
+        {tab === 'achievements' ? <AchievementsPage /> : null}
       </main>
     </div>
   );

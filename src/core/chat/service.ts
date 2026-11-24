@@ -107,9 +107,11 @@ import {
   CONTEXT_TOOL_SYSTEM,
   CONTEXT_TOOL_TURN,
   accumulateToolCalls,
+  achievementActionOf,
   buildContextTools,
   budgetedHistory,
   composeContextBody,
+  musicActionOf,
   readToolReply,
   replyOnlyTools,
   taggedHistory,
@@ -121,6 +123,8 @@ import { IMAGE_MODEL_NAME, drawPromptOf, drawToolsFor, requestImage } from './im
 import { audioCallOf, audioToolsFor, executeAudioCall, presetMentionsAudioTool } from './audio-tool';
 import type { AudioCall } from './audio-tool';
 import type { AudioToolPort } from '../voice/audio';
+import type { MusicAction, MusicOutcome, MusicPort } from '../music/port';
+import type { AchievementOutcome, AchievementPort, ShopItem } from '../achievements/types';
 import { readImageSettings } from './image-settings';
 import { STAMP_OFFSET_MINUTES, stripStamp } from './stamp';
 import { unwrapToolReply, unwrapToolReplyStream } from './tool-shell';
@@ -163,6 +167,10 @@ export interface ChatServiceDeps {
   imageSettings?: ImageSettingsStore;
   /** ElevenLabs 音频工具；没接线或没配 = 不下发音频工具，行为不变 */
   audio?: AudioToolPort;
+  /** 语音房音乐；没接线或本服没启用 = 不下发 music 工具，聊天行为不变 */
+  music?: MusicPort;
+  /** 成就 / 雪花：只下发只读查询与免费签到，抽奖/购买只走斜杠命令 */
+  achievements?: AchievementPort;
   /** 摘要模型；没接线或没有行 = 沿用聊天路由，行为与加这一层之前逐字相同 */
   summaryModel?: SummaryModelStore;
   providers: Record<ProviderId, LlmProvider>;
@@ -237,6 +245,26 @@ function laterIso(a: string | undefined, b: string | undefined): string | undefi
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 用户原话里的随机播放意图；否定说法优先判否，避免「不要随机」反而打开随机 */
+function wantsShuffle(text: string): boolean {
+  const body = text.trim();
+  if (body === '') return false;
+  if (/(?:不要|不用|别|取消|关闭|关掉|停止)\s*(?:随机|随机播放)/.test(body)) return false;
+  return /随机/.test(body);
+}
+
+/** 商店给模型看的一行清单：只列上架的，价格与期限写清楚，避免模型自己编价格 */
+function formatAchievementShop(items: readonly ShopItem[]): string {
+  const list = items.filter((item) => item.enabled).slice(0, 10);
+  if (list.length === 0) return '雪花商店现在没有上架的商品。';
+  const lines = list.map((item) => {
+    const duration = item.durationDays > 0 ? item.durationDays + ' 天' : '永久';
+    const stock = item.stock === null ? '' : '，库存 ' + String(item.stock);
+    return '・' + item.name + '：' + String(item.price) + ' 雪花（' + duration + stock + '）';
+  });
+  return '雪花商店：\n' + lines.join('\n') + '\n购买请让用户打开 /xiaoxue 面板，在商店里选商品并确认。';
 }
 
 /**
@@ -1277,6 +1305,27 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     const { historyMaxMessages, summaryEveryMessages } = resolveTurnMemory(memorySettings, config);
     // §55 上下文工具模式：只有频道行显式点名才进；缺省（含老行没有这个字段）走老形状，请求与日志逐字不变
     const contextToolMode = memorySettings?.contextTool === true;
+    // 音乐工具与上下文工具同生共死：普通模式不解析 tool_calls，发了只会变成一次空回。
+    // describe 失败就当作没配置，本轮照旧聊天；一次状态读取失败不该拖垮整轮回复。
+    let musicDescription = '';
+    if (contextToolMode && deps.music !== undefined && deps.music.available(ctx.guildId)) {
+      try {
+        musicDescription = (await deps.music.describe(ctx.guildId)).trim();
+      } catch (error) {
+        console.warn('[chat] 读取音乐状态失败，本轮不下发 music 工具：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS));
+      }
+    }
+    // 成就工具同理：只有这个服务器启用、并且状态读得出来才下发；失败就当没配，本轮照旧聊天。
+    let achievementDescription = '';
+    if (contextToolMode && deps.achievements !== undefined && deps.achievements.available(ctx.guildId)) {
+      try {
+        achievementDescription = (await deps.achievements.describe(ctx.guildId, ctx.userId)).trim();
+      } catch (error) {
+        console.warn(
+          '[chat] 读取成就状态失败，本轮不下发 achievements 工具：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+        );
+      }
+    }
 
     // 第四层是后台可编辑的「内置默认」，本身也分层 channel > guild > global；
     // 三层都没有才回落到代码里的 DEFAULT_PROMPT（§43）
@@ -1500,7 +1549,10 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         ])
       : '';
     const contextToolFields: Pick<LlmRequest, 'tools' | 'toolChoice'> = contextToolMode
-      ? { tools: [...buildContextTools(contextBody), ...drawTools, ...audioTools], toolChoice: 'auto' }
+      ? {
+          tools: [...buildContextTools(contextBody, musicDescription, achievementDescription), ...drawTools, ...audioTools],
+          toolChoice: 'auto',
+        }
       : {};
     // §59 补交付回合：模型只调了 context 就收尾时，改用「上下文进 system、只留回复工具」再问一次
     const contextReplyFields: Pick<LlmRequest, 'tools' | 'toolChoice'> = contextToolMode
@@ -1526,6 +1578,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       ' dropped=' + String(droppedCount) +
       ' summaryLen=' + String(summary?.summary.length ?? 0) +
       ' systemLen=' + system.length +
+      ' music=' + (musicDescription === '' ? 'off' : 'on') +
+      ' achievements=' + (achievementDescription === '' ? 'off' : 'on') +
       ' guide=' + guide.scope +
       ' hist=' + String(historyMaxMessages) +
       ' sum=' + String(summaryEveryMessages) +
@@ -1625,24 +1679,153 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
               ...(finish === undefined ? {} : { finishReason: finish }),
             };
           };
-          // 本轮模型点名画图 / 生成音频：拿到调用就不当空回、也不走补交付，直接生成出来
+          // 本轮模型点名音乐 / 画图 / 生成音频：拿到调用就不当空回、也不走补交付，直接执行出来
           let drawPrompt: string | null = null;
           let audioCall: AudioCall | null = null;
+          let musicAction: MusicAction | null = null;
+          let musicOutcome: MusicOutcome | null = null;
+          let achievementAction: ReturnType<typeof achievementActionOf> = null;
+          let achievementOutcome: AchievementOutcome | null = null;
           let imageResult: TurnResult['image'];
           let audioResult: TurnResult['audio'];
           if (contextToolMode) {
             const first = await streamContext(request);
             raw = first.text;
             finishReason = first.finishReason;
+            // 音乐是副作用工具：只认第一条 music 调用，执行一次后即使正文为空也不能整轮重试，
+            // 否则同一首歌会被重复入队。因此它优先于画图/音频，一轮只做一种工具。
+            musicAction = musicDescription === '' ? null : musicActionOf(first.calls);
+            // 模型偶尔把「随机播放这个歌单」只解析成 playlist，漏掉 shuffle 参数；
+            // 用户原话已经说了随机，这里补上，避免歌单按原顺序入队。
+            if (
+              musicAction !== null &&
+              musicAction.shuffle === undefined &&
+              (musicAction.action === 'play' || musicAction.action === 'playlist' || musicAction.action === 'mode') &&
+              wantsShuffle(ctx.userText)
+            ) {
+              musicAction = { ...musicAction, shuffle: true };
+            }
+            if (musicAction !== null && deps.music !== undefined) {
+              try {
+                musicOutcome = await deps.music.execute(ctx.guildId, musicAction);
+              } catch (error) {
+                musicOutcome = {
+                  ok: false,
+                  message: '音乐操作失败了：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+                };
+              }
+              const detail =
+                '音乐工具 action=' + musicAction.action +
+                ' shuffle=' + (musicAction.shuffle === undefined ? '-' : String(musicAction.shuffle)) +
+                ' repeat=' + (musicAction.repeat ?? '-') +
+                ' query=' + (musicAction.query === undefined ? '-' : musicAction.query.slice(0, 120)) +
+                ' playlist=' + (musicAction.playlist === undefined ? '-' : musicAction.playlist.slice(0, 120)) +
+                ' ok=' + String(musicOutcome.ok);
+              emit(musicOutcome.ok ? 'info' : 'warn', 'chat', detail);
+              console.info('[chat] ' + detail);
+            }
+            // 成就工具只有只读查询和免费签到，仍然一轮只做一种工具：音乐优先。
+            achievementAction =
+              musicAction === null && achievementDescription !== ''
+                ? achievementActionOf(first.calls)
+                : null;
+            if (achievementAction !== null && deps.achievements !== undefined) {
+              try {
+                if (achievementAction.action === 'checkin') {
+                  achievementOutcome = await deps.achievements.checkIn(ctx.guildId, ctx.userId, ctx.userName);
+                } else if (achievementAction.action === 'shop') {
+                  achievementOutcome = {
+                    ok: true,
+                    message: formatAchievementShop(await deps.achievements.shop(ctx.guildId)),
+                  };
+                } else {
+                  achievementOutcome = {
+                    ok: true,
+                    message: (await deps.achievements.describe(ctx.guildId, ctx.userId)).trim(),
+                  };
+                }
+              } catch (error) {
+                achievementOutcome = {
+                  ok: false,
+                  message: '成就操作失败了：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+                };
+              }
+              const detail =
+                '成就工具 action=' + achievementAction.action +
+                ' ok=' + String(achievementOutcome.ok);
+              emit(achievementOutcome.ok ? 'info' : 'warn', 'chat', detail);
+              console.info('[chat] ' + detail);
+            }
             // 画图那一轮：正文不从工具参数里抠——图出来之后再用一次请求让主模型写（见下方）
-            drawPrompt = drawPromptOf(first.calls);
+            drawPrompt = musicAction === null && achievementAction === null ? drawPromptOf(first.calls) : null;
             // 一轮只执行一种媒体工具：画图优先，避免同一轮既生图又生音频把时延和费用翻倍
             // audioTools 为空说明这一轮没下发音频工具，模型即使拼出同名调用也不认
-            audioCall = drawPrompt === null && audioTools.length > 0 ? audioCallOf(first.calls) : null;
+            audioCall =
+              musicAction === null && achievementAction === null && drawPrompt === null && audioTools.length > 0
+                ? audioCallOf(first.calls)
+                : null;
+            // 只调了音乐、正文一个字都没写：动作已经发生，再让主模型用角色口吻补一句。
+            // 补交付仍空就退回工具结果本身——绝不能把空正文留给下面那条重试，那会把歌再点一遍。
+            if (musicOutcome !== null && raw.trim() === '') {
+              const lineRequest: LlmRequest = {
+                model: model.model,
+                system: contextReplySystem,
+                messages: [
+                  ...messages,
+                  {
+                    role: 'user',
+                    content:
+                      '（系统已执行音乐操作：' + musicOutcome.message + '）' +
+                      '请照设定写这一轮的正文，可以自然提到音乐，但不要描述调用工具的过程。',
+                  },
+                ],
+                ...(images.length > 0 ? { images } : {}),
+                ...sampling,
+                ...contextReplyFields,
+                ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+              };
+              if (temperature !== undefined) lineRequest.temperature = temperature;
+              if (maxTokens !== undefined) lineRequest.maxTokens = maxTokens;
+              const line = await streamContext(lineRequest);
+              raw = line.text.trim() === '' ? musicOutcome.message : line.text;
+              finishReason = line.finishReason;
+            }
+            // 成就同理：签到已经落库，正文空了不能让下面重试再签一次；补一句，仍空就用工具结果。
+            if (achievementOutcome !== null && raw.trim() === '') {
+              const lineRequest: LlmRequest = {
+                model: model.model,
+                system: contextReplySystem,
+                messages: [
+                  ...messages,
+                  {
+                    role: 'user',
+                    content:
+                      '（系统已执行成就操作：' + achievementOutcome.message + '）' +
+                      '请照设定写这一轮的正文，可以自然提到雪花或成就，但不要描述调用工具的过程。',
+                  },
+                ],
+                ...(images.length > 0 ? { images } : {}),
+                ...sampling,
+                ...contextReplyFields,
+                ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+              };
+              if (temperature !== undefined) lineRequest.temperature = temperature;
+              if (maxTokens !== undefined) lineRequest.maxTokens = maxTokens;
+              const line = await streamContext(lineRequest);
+              raw = line.text.trim() === '' ? achievementOutcome.message : line.text;
+              finishReason = line.finishReason;
+            }
             // §59 补交付：一个字正文都没交、却调过工具（线上就是只调了 context 交白卷）——
             // 再问一次，这一回合没有 context 可调，只能把正文写进 story_reply。
-            // 仍然空才交给下面那条空回判定（原地重试，见 catch）
-            if (drawPrompt === null && audioCall === null && raw.trim() === '' && first.calls.length > 0) {
+            // 仍然空才交给下面那条空回判定（原地重试，见 catch）。音乐调用不走这里：动作已发生，重试会重复执行。
+            if (
+              musicAction === null &&
+              achievementAction === null &&
+              drawPrompt === null &&
+              audioCall === null &&
+              raw.trim() === '' &&
+              first.calls.length > 0
+            ) {
               emit(
                 'warn',
                 'chat',

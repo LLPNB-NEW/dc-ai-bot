@@ -91,11 +91,13 @@ describe('IDENTIFY / presence 载荷', () => {
     const payload = identifyPayload('bot-token');
     expect(payload.op).toBe(2);
     expect(payload.d.token).toBe('bot-token');
-    // 默认请求全量档：GUILD_MESSAGES|DIRECT_MESSAGES|MESSAGE_CONTENT
+    // 默认请求全量档：GUILD_MESSAGES|DIRECT_MESSAGES|GUILD_VOICE_STATES|MESSAGE_CONTENT
     // 少了 MESSAGE_CONTENT，guild 频道里的 message.content 会被抹成空串（线上症状：跳过消息（empty））
+    // GUILD_VOICE_STATES 是语音房点歌的进房事件来源，少了它收不到 VOICE_STATE_UPDATE
     expect(payload.d.intents).toBe(GATEWAY_INTENTS_FULL);
     expect(GATEWAY_INTENTS_FULL & 32768).toBe(32768);
-    expect(GATEWAY_INTENTS_FULL).toBe(512 + 4096 + 32768);
+    expect(GATEWAY_INTENTS_FULL & 128).toBe(128);
+    expect(GATEWAY_INTENTS_FULL).toBe(512 + 4096 + 128 + 32768);
     expect(GATEWAY_INTENTS_FULL & 262144).toBe(0);
     // 降级档保留（不含 MESSAGE_CONTENT），只在 4014 之后「先连上」时使用
     expect(GATEWAY_INTENTS_MINIMAL).toBe(512 + 4096);
@@ -501,6 +503,26 @@ describe('普通消息（MESSAGE_CREATE）事件与 4014 降级', () => {
     expect(other.state.seq).toBe(7);
   });
 
+  it('语音状态与语音服务器事件都下发，交给宿主转给语音适配器', () => {
+    const cases: { name: string; data: Record<string, unknown> }[] = [
+      { name: 'VOICE_STATE_UPDATE', data: { guild_id: 'g1', channel_id: 'c1', session_id: 's1', user_id: 'u1' } },
+      { name: 'VOICE_SERVER_UPDATE', data: { guild_id: 'g1', token: 'voice-token', endpoint: 'c-nrt1.discord.media' } },
+    ];
+    for (const item of cases) {
+      const reduced = reduceGatewayEvent(
+        { ...EMPTY_GATEWAY_STATE, connected: true },
+        { kind: 'frame', frame: dispatchFrame(item.name, item.data) },
+        deps(),
+      );
+      expect(reduced.actions.find((action) => action.type === 'dispatch')).toEqual({
+        type: 'dispatch',
+        name: item.name,
+        data: item.data,
+      });
+      expect(reduced.state.seq).toBe(7);
+    }
+  });
+
   it('READY 记录 user.id，后面判「是不是 @我」要用', () => {
     const reduced = reduceGatewayEvent(
       EMPTY_GATEWAY_STATE,
@@ -581,16 +603,16 @@ describe('4014 降级的冷却与自愈', () => {
       { kind: 'frame', frame: frame(10, { heartbeat_interval: 41250 }) },
       deps({ now: () => NOW + INTENTS_RETRY_AFTER_MS }),
     );
-    // 冷却到期必须回到全量档 37376（带 MESSAGE_CONTENT），不是降级档 4608
+    // 冷却到期必须回到全量档 37504（带 MESSAGE_CONTENT 与 GUILD_VOICE_STATES），不是降级档 4608
     expect(record(sentFrames(afterCooldown.actions)[0].d)['intents']).toBe(GATEWAY_INTENTS_FULL);
-    expect(record(sentFrames(afterCooldown.actions)[0].d)['intents']).toBe(37376);
+    expect(record(sentFrames(afterCooldown.actions)[0].d)['intents']).toBe(37504);
     expect(intentsFor(EMPTY_GATEWAY_STATE, NOW)).toBe(GATEWAY_INTENTS_FULL);
     expect(afterCooldown.state.intentsDowngraded).toBe(false);
     expect(afterCooldown.state.intentsRetryAtMs).toBeNull();
     expect(afterCooldown.state.sessionIntents).toBe(GATEWAY_INTENTS_FULL);
     // 冷却到期后 intentsFor 本身就回到全量档（下一轮握手即便有旧会话也会因 intents 不一致而重新 IDENTIFY）
     expect(intentsFor(downgraded.state, NOW + INTENTS_RETRY_AFTER_MS)).toBe(GATEWAY_INTENTS_FULL);
-    expect(intentsFor(downgraded.state, NOW + INTENTS_RETRY_AFTER_MS)).toBe(37376);
+    expect(intentsFor(downgraded.state, NOW + INTENTS_RETRY_AFTER_MS)).toBe(37504);
   });
 });
 

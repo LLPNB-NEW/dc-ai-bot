@@ -20,6 +20,14 @@ export interface ChannelClientOptions {
   fetch?: typeof fetch;
 }
 
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  /** 0 文字 / 2 语音 / 4 分类 / 13 舞台；后台只挑 2 与 13 */
+  type: number;
+  position?: number;
+}
+
 export interface ChannelClient {
   sendMessage(channelId: string, content: string): Promise<void>;
   sendTyping(channelId: string): Promise<void>;
@@ -30,6 +38,8 @@ export interface ChannelClient {
   /** 附件：单独一条消息发一个文件；没有这条能力的通道不必实现，调用方跳过即可。
    *  不给 file 时按语音 mp3 发（既有调用点），给了就按它自己的文件名与类型发（图片） */
   sendFile?(channelId: string, bytes: Uint8Array, file?: { name: string; contentType: string }): Promise<void>;
+  /** 后台音乐卡要列语音频道；测试桩可以不实现，音乐服务会当成空列表 */
+  listGuildChannels?(guildId: string): Promise<DiscordChannel[]>;
 }
 
 export function createChannelClient(options: ChannelClientOptions): ChannelClient {
@@ -39,18 +49,20 @@ export function createChannelClient(options: ChannelClientOptions): ChannelClien
     ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => globalThis.fetch(input, init));
   const authorization = 'Bot ' + options.botToken;
 
-  async function request(method: string, path: string, body: unknown): Promise<unknown> {
-    const res = await doFetch(apiBase + path, {
+  async function request(method: string, path: string, body?: unknown): Promise<unknown> {
+    const init: RequestInit = {
       method,
-      headers: { authorization, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+      headers: { authorization, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    const res = await doFetch(apiBase + path, init);
     if (!res.ok) {
       const detail = await res.text();
       throw new Error('discord HTTP ' + String(res.status) + ': ' + detail.slice(0, 300));
     }
-    if (method !== 'POST' || !path.includes('wait=true')) return undefined;
-    const payload = (await res.json()) as { id?: unknown };
+    // GET 的响应体是数据（频道列表）；POST 只有 wait=true 才有 JSON 回来；PATCH 不需要响应体。
+    if (method !== 'GET' && (method !== 'POST' || !path.includes('wait=true'))) return undefined;
+    const payload: unknown = await res.json();
     return payload;
   }
 
@@ -84,6 +96,23 @@ export function createChannelClient(options: ChannelClientOptions): ChannelClien
     ): Promise<void> => {
       // multipart 的实现只留一份（discord/rest.ts）：两条发送路径共用同一个附件形状
       await sendChannelFile(options, channelId, bytes, file);
+    },
+    listGuildChannels: async (guildId: string): Promise<DiscordChannel[]> => {
+      const payload = (await request('GET', '/guilds/' + guildId + '/channels')) as unknown;
+      if (!Array.isArray(payload)) return [];
+      const channels: DiscordChannel[] = [];
+      for (const item of payload) {
+        if (typeof item !== 'object' || item === null) continue;
+        const row = item as Record<string, unknown>;
+        const id = typeof row['id'] === 'string' ? row['id'] : '';
+        const name = typeof row['name'] === 'string' ? row['name'] : '';
+        const type = typeof row['type'] === 'number' ? row['type'] : -1;
+        if (id === '' || name === '' || (type !== 2 && type !== 13)) continue;
+        const position = typeof row['position'] === 'number' ? row['position'] : 0;
+        channels.push({ id, name, type, position });
+      }
+      channels.sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
+      return channels;
     },
   };
 }

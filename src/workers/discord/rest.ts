@@ -19,6 +19,8 @@ export interface DiscordRestOptions {
 export interface DiscordRestClient {
   /** PATCH /webhooks/{applicationId}/{interactionToken}/messages/@original，body 固定 {content} */
   editOriginalMessage(content: string): Promise<void>;
+  /** 同上，但允许传 embeds / components 等完整 payload */
+  editOriginalPayload(payload: object): Promise<void>;
   /** POST /webhooks/{applicationId}/{interactionToken}；type=5 之后的补充消息 */
   createInitialResponse(content: string, opts?: { ephemeral?: boolean }): Promise<void>;
   /** DELETE /webhooks/{applicationId}/{interactionToken}/messages/{messageId} */
@@ -63,6 +65,13 @@ export function createDiscordRestClient(options: DiscordRestOptions): DiscordRes
         method: 'PATCH',
         path: originalPath,
         body: { content, allowed_mentions: ALLOWED_MENTIONS },
+      });
+    },
+    async editOriginalPayload(payload: object): Promise<void> {
+      await request({
+        method: 'PATCH',
+        path: originalPath,
+        body: { ...payload, allowed_mentions: ALLOWED_MENTIONS },
       });
     },
     async createInitialResponse(content: string, opts?: { ephemeral?: boolean }): Promise<void> {

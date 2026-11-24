@@ -4,6 +4,7 @@ import {
   CONTEXT_TOOL_NAME,
   CONTEXT_TOOL_SYSTEM,
   CONTEXT_TOOL_TURN,
+  MUSIC_TOOL_NAME,
   REPLY_TOOL_NAME,
   accumulateToolCalls,
   buildContextTools,
@@ -11,6 +12,7 @@ import {
   composeContextBody,
   taggedHistory,
   readToolReply,
+  musicActionOf,
   replyOnlyTools,
 } from '../src/core/chat/context-tool';
 import type { ChatTool, ChatToolCall, ToolCallDelta } from '../src/core/types';
@@ -235,5 +237,79 @@ describe('§61 记忆标签', () => {
   it('与长期记忆的 <recall> 分开：两段在描述体里各自成块', () => {
     const body = composeContextBody(['预设', '<recall>\n旧事\n</recall>', taggedHistory('最近一句'), '本轮']);
     expect(body).toBe('预设\n\n<recall>\n旧事\n</recall>\n\n<recent>\n最近一句\n</recent>\n\n本轮');
+  });
+});
+describe('§音乐工具：模型自己判断该不该点歌', () => {
+  it('只有拿到音乐描述时才追加 music 工具，参数与必需项固定', () => {
+    const without = buildContextTools('上下文');
+    expect(without.map((tool) => tool.function.name)).toEqual([CONTEXT_TOOL_NAME, REPLY_TOOL_NAME]);
+
+    const tools = buildContextTools('上下文', '语音房：已连接「常规」');
+    expect(tools.map((tool) => tool.function.name)).toEqual([CONTEXT_TOOL_NAME, REPLY_TOOL_NAME, MUSIC_TOOL_NAME]);
+    expect(tools[2]?.function.description).toBe('语音房音乐控制。\n\n当前状态：\n语音房：已连接「常规」');
+
+    const params = parametersOf(tools[2] as ChatTool);
+    expect(Object.keys(params.properties).sort()).toEqual([
+      'action',
+      'channelId',
+      'playlist',
+      'query',
+      'repeat',
+      'shuffle',
+    ]);
+    expect((params.properties.action as { enum: string[] }).enum).toEqual([
+      'play',
+      'playlist',
+      'skip',
+      'stop',
+      'queue',
+      'now',
+      'join',
+      'leave',
+      'mode',
+    ]);
+    expect((params.properties.repeat as { enum: string[] }).enum).toEqual(['off', 'one', 'all']);
+    expect(params.required).toEqual(['action']);
+  });
+
+  it('解析 play：query 去空白，非法 action、坏 JSON 与非 music 调用都返回 null', () => {
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: ' 晴天 ' }))])).toEqual({
+      action: 'play',
+      query: '晴天',
+    });
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'skip' }))])).toEqual({ action: 'skip' });
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'explode' }))])).toBeNull();
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, '{"action":')])).toBeNull();
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, '[]')])).toBeNull();
+    expect(musicActionOf([call(REPLY_TOOL_NAME, JSON.stringify({ action: 'play' }))])).toBeNull();
+    expect(musicActionOf([])).toBeNull();
+  });
+
+  it('歌单、频道与兜底字段都保留，超长参数截到 500 字', () => {
+    expect(
+      musicActionOf([
+        call(
+          MUSIC_TOOL_NAME,
+          JSON.stringify({ action: 'playlist', playlist: 'https://y.qq.com/n/ryqq/playlist/123', query: '深夜循环' }),
+        ),
+      ]),
+    ).toEqual({ action: 'playlist', playlist: 'https://y.qq.com/n/ryqq/playlist/123', query: '深夜循环' });
+
+    const parsed = musicActionOf([
+      call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'join', channelId: ' 123456789 ', query: '甲'.repeat(600) })),
+    ]);
+    expect(parsed).toEqual({ action: 'join', channelId: '123456789', query: '甲'.repeat(500) });
+  });
+
+  it('解析 mode：保留布尔与合法循环枚举，非法枚举忽略', () => {
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'mode', shuffle: true, repeat: 'all' }))]),
+    ).toEqual({ action: 'mode', shuffle: true, repeat: 'all' });
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', shuffle: false }))]),
+    ).toEqual({ action: 'play', query: '晴天', shuffle: false });
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'mode', repeat: 'random', shuffle: 'yes' }))]),
+    ).toEqual({ action: 'mode' });
   });
 });

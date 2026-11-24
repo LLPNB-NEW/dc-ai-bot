@@ -21,6 +21,8 @@ import type {
 import { withAuthorPrefix } from '../src/core/chat/line';
 import type { ReactionModelStore } from '../src/core/ports';
 import type { AudioToolPort } from '../src/core/voice/audio';
+import type { AchievementOutcome, AchievementPort, ShopItem } from '../src/core/achievements/types';
+import type { MusicAction, MusicPort, MusicStatus } from '../src/core/music/port';
 import type {
   ChannelMemoryConfig,
   ChatMessage,
@@ -161,6 +163,75 @@ function memoryConfig(overrides: Partial<ChannelMemoryConfig> = {}): ChannelMemo
   };
 }
 
+function musicPort(overrides: Partial<MusicPort> = {}): MusicPort {
+  const status: MusicStatus = {
+    configured: true,
+    connected: true,
+    channelId: 'voice-1',
+    channelName: '常规',
+    current: null,
+    queue: [],
+    channels: [{ id: 'voice-1', name: '常规' }],
+    playlists: [],
+    shuffle: false,
+    repeat: 'off',
+  };
+  return {
+    available: () => true,
+    describe: async () => '语音房：已连接「常规」',
+    execute: async () => ({ ok: true, message: 'ok' }),
+    status: async () => status,
+    join: async () => ({ ok: true, message: '已进入语音频道。' }),
+    leave: async () => ({ ok: true, message: '已退出语音频道。' }),
+    skip: async () => ({ ok: true, message: '已切歌。' }),
+    stop: async () => ({ ok: true, message: '已停止播放。' }),
+    play: async () => ({ ok: true, message: '正在播放。' }),
+    playPlaylist: async () => ({ ok: true, message: '已加入歌单。' }),
+    setMode: async () => ({ ok: true, message: '已切换播放模式。' }),
+    createPlaylist: async () => ({ ok: true, message: '已创建歌单。' }),
+    addPlaylistSong: async () => ({ ok: true, message: '已加歌。' }),
+    deletePlaylist: async () => ({ ok: true, message: '已删除歌单。' }),
+    deletePlaylistSong: async () => ({ ok: true, message: '已移除歌曲。' }),
+    ...overrides,
+  };
+}
+
+function achievementPort(overrides: Partial<AchievementPort> = {}): AchievementPort {
+  const shopItem: ShopItem = {
+    id: 'shop-1',
+    guildId: 'g1',
+    name: '猫娘',
+    description: '',
+    roleId: 'role-cat',
+    price: 50,
+    durationDays: 0,
+    stock: 3,
+    enabled: true,
+    sort: 0,
+  };
+  const base = {
+    available: () => true,
+    describe: async () => '雪花：120\n签到：累计 3 天，连签 2 天\n成就：1/2',
+    profile: async () => ({
+      guildId: 'g1',
+      userId: 'u1',
+      displayName: '阿天',
+      balance: 120,
+      checkinCount: 3,
+      checkinStreak: 2,
+      messages: 12,
+      unlockedCount: 1,
+      totalAchievements: 2,
+      achievements: [],
+    }),
+    checkIn: async (): Promise<AchievementOutcome> => ({ ok: true, message: '签到成功！获得 10 雪花（连续 3 天），当前 130。', balance: 130 }),
+    gacha: async (): Promise<AchievementOutcome> => ({ ok: true, message: '抽到了 30 雪花。', balance: 30 }),
+    shop: async () => [shopItem],
+    buy: async (): Promise<AchievementOutcome> => ({ ok: true, message: '买到了。' }),
+  };
+  return { ...base, ...overrides } as unknown as AchievementPort;
+}
+
 const FIXED_NOW = '2026-10-25T03:00:00.000Z';
 /** FIXED_NOW 的北京时间（UTC+8）戳前缀：本轮这句话必须带它 */
 const STAMP = '[10-25 11:00] ';
@@ -237,6 +308,10 @@ function makeHarness(input: {
   channelMemory?: ChannelMemoryConfig | null;
   /** ElevenLabs 音频端口；不给 = 音频工具不下发，行为与加工具前一致 */
   audio?: AudioToolPort;
+  /** 语音房音乐端口；不给 = music 工具不下发，行为与加工具前一致 */
+  music?: MusicPort;
+  /** 成就端口；不给 = achievements 工具不下发 */
+  achievements?: AchievementPort;
 }): Harness {
   const progress: string[] = [];
   const promptKeys: ScopedKey[] = [];
@@ -443,6 +518,8 @@ function makeHarness(input: {
         }),
     ...(input.worldBookState === undefined ? {} : { worldBookState: input.worldBookState }),
     ...(input.audio === undefined ? {} : { audio: input.audio }),
+    ...(input.music === undefined ? {} : { music: input.music }),
+    ...(input.achievements === undefined ? {} : { achievements: input.achievements }),
     ...(input.promptInjections === undefined
       ? {}
       : {
@@ -4453,6 +4530,228 @@ describe('音频工具（compose_music / sound_effect / change_voice）', () => 
     const result = await createChatService(harness.deps).run(CTX);
 
     expect(result.text).toBe('正文');
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
+  });
+});
+
+describe('§音乐工具：聊天里由模型自己判断要不要点歌', () => {
+  it('music 工具随音乐状态下发，执行后正文为空会补交付一次，不重复执行', async () => {
+    const actions: MusicAction[] = [];
+    const requests: LlmRequest[] = [];
+    let streamCalls = 0;
+    const music = musicPort({
+      describe: async () => '语音房：已连接「常规」\n可用语音频道：常规(voice-1)',
+      execute: async (guildId, action) => {
+        expect(guildId).toBe('g1');
+        actions.push(action);
+        return { ok: true, message: '正在播放：晴天 - 周杰伦' };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', async () => {
+          streamCalls += 1;
+          return streamCalls === 1
+            ? { text: '', toolCalls: [{ name: 'music', arguments: JSON.stringify({ action: 'play', query: '晴天' }) }] }
+            : { text: '', toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '好呀，给你放晴天。' }) }] };
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      channelMemory: memoryConfig({ contextTool: true }),
+      music,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '放首晴天' });
+
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual([
+      'context',
+      'story_reply',
+      'music',
+    ]);
+    expect(requests[0]?.system).not.toContain('点歌');
+    expect(requests[0]?.tools?.[2]?.function.description).toContain('语音房：已连接「常规」');
+    expect(actions).toEqual([{ action: 'play', query: '晴天' }]);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.tools?.map((tool) => tool.function.name)).toEqual(['story_reply']);
+    expect(requests[1]?.messages.at(-1)?.content).toContain('系统已执行音乐操作：正在播放：晴天 - 周杰伦');
+    expect(result.text).toBe('好呀，给你放晴天。');
+  });
+
+  it('端口没接线或不在本服时不发 music 工具，system 也不提点歌', async () => {
+    const requests: LlmRequest[] = [];
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider(
+          'openai-compat',
+          {
+            text: '',
+            toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '正文' }) }],
+          },
+          { onRequest: (req) => requests.push(req) },
+        ),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+    });
+
+    await createChatService(harness.deps).run(CTX);
+
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
+    expect(requests[0]?.system).not.toContain('点歌');
+  });
+
+  async function runMusicAction(userText: string, action: Record<string, unknown>): Promise<MusicAction[]> {
+    const actions: MusicAction[] = [];
+    const music = musicPort({
+      execute: async (_guildId, executed) => {
+        actions.push(executed);
+        return { ok: true, message: '已执行。' };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', {
+          text: '好。',
+          toolCalls: [{ name: 'music', arguments: JSON.stringify(action) }],
+        }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+      music,
+    });
+    await createChatService(harness.deps).run({ ...CTX, userText });
+    return actions;
+  }
+
+  it('用户说随机播放歌单而模型漏了 shuffle 时自动补上', async () => {
+    const actions = await runMusicAction('随机播放这个歌单 https://y.qq.com/n/ryqq_v2/playlist/1234567890', {
+      action: 'playlist',
+      playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+    });
+
+    expect(actions).toEqual([
+      {
+        action: 'playlist',
+        playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+        shuffle: true,
+      },
+    ]);
+  });
+
+  it('没提随机时不擅自打开随机', async () => {
+    const actions = await runMusicAction('播放这个歌单', {
+      action: 'playlist',
+      playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+    });
+
+    expect(actions).toEqual([
+      { action: 'playlist', playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890' },
+    ]);
+  });
+
+  it('用户明确不要随机时不会被兜底打开', async () => {
+    const actions = await runMusicAction('不要随机播放，按顺序放这个歌单', {
+      action: 'playlist',
+      playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+    });
+
+    expect(actions).toEqual([
+      { action: 'playlist', playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890' },
+    ]);
+  });
+});
+describe('§成就工具：聊天里查询与签到', () => {
+  it('achievements 工具随状态下发；签到后正文为空会补交付一次，不重复签到', async () => {
+    const calls: string[] = [];
+    const requests: LlmRequest[] = [];
+    let streamCalls = 0;
+    const achievements = achievementPort({
+      checkIn: async (guildId, userId, displayName) => {
+        calls.push('checkin:' + guildId + ':' + userId + ':' + String(displayName));
+        return { ok: true, message: '签到成功！获得 10 雪花（连续 3 天），当前 130。', balance: 130 };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', async () => {
+          streamCalls += 1;
+          return streamCalls === 1
+            ? { text: '', toolCalls: [{ name: 'achievements', arguments: JSON.stringify({ action: 'checkin' }) }] }
+            : { text: '', toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '签到好啦，雪花到账。' }) }] };
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      channelMemory: memoryConfig({ contextTool: true }),
+      achievements,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '签到' });
+
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply', 'achievements']);
+    expect(requests[0]?.tools?.[2]?.function.description).toContain('雪花：120');
+    expect(calls).toEqual(['checkin:g1:u1:阿天']);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.tools?.map((tool) => tool.function.name)).toEqual(['story_reply']);
+    expect(requests[1]?.messages.at(-1)?.content).toContain('系统已执行成就操作：签到成功！获得 10 雪花');
+    expect(result.text).toBe('签到好啦，雪花到账。');
+  });
+
+  it('action=shop 只格式化商店并提示用命令购买，不调用 buy', async () => {
+    const calls: string[] = [];
+    const requests: LlmRequest[] = [];
+    const achievements = achievementPort({
+      buy: async () => {
+        calls.push('buy');
+        return { ok: true, message: '不该被调用。' };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', {
+          text: '',
+          toolCalls: [
+            { name: 'achievements', arguments: JSON.stringify({ action: 'shop' }) },
+            { name: 'story_reply', arguments: JSON.stringify({ game_content: '商店里现在有猫娘。' }) },
+          ],
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      channelMemory: memoryConfig({ contextTool: true }),
+      achievements,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '商店有什么' });
+
+    expect(calls).toEqual([]);
+    expect(result.text).toBe('商店里现在有猫娘。');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('端口不在本服时不下发 achievements 工具', async () => {
+    const requests: LlmRequest[] = [];
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', {
+          text: '正文',
+          toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '正文' }) }],
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+      achievements: achievementPort({ available: () => false }),
+    });
+
+    await createChatService(harness.deps).run(CTX);
     expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
   });
 });

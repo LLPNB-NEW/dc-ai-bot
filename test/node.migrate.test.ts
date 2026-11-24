@@ -55,6 +55,11 @@ const EXPECTED_FILES = [
   '0043_tts_audio_models.sql',
   '0044_reset_legacy_tts_model.sql',
   '0045_qq_quote_index.sql',
+  '0046_achievements.sql',
+  '0047_wallet_checkin.sql',
+  '0048_gacha_shop.sql',
+  '0049_achievement_panel.sql',
+  '0050_achievement_condition_description.sql',
 ];
 
 const ROOT = mkdtempSync(join(tmpdir(), 'dc-ai-bot-migrate-'));
@@ -75,7 +80,7 @@ afterAll(() => {
 });
 
 describe('runMigrations', () => {
-  it('45 个迁移文件在一个空库上全部执行，第二次调用全部 skipped', async () => {
+  it('50 个迁移文件在一个空库上全部执行，第二次调用全部 skipped', async () => {
     const filePath = newDbPath();
     const first = await runMigrations(filePath, MIGRATIONS_DIR);
     expect(first.applied).toEqual(EXPECTED_FILES);

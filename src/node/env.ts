@@ -18,6 +18,15 @@ export interface NodeEnv {
   QQ_BOT_APP_SECRET?: string;
   /** 凭证文件路径；缺省走 src/node/qq/credentials.ts 的 "QQ bot.token" */
   QQ_BOT_TOKEN_FILE?: string;
+  /** 语音房点歌：guild 与频道都配了才启用；缺省不影响 bot 启动 */
+  DISCORD_VOICE_GUILD_ID?: string;
+  DISCORD_VOICE_CHANNEL_ID?: string;
+  /** QQ 音乐账号 Cookie；只从环境变量进入，不落日志、不进仓库 */
+  QQ_MUSIC_COOKIE?: string;
+  /** QQ 音乐 uin；缺省从 Cookie 的 uin/qqmusic_uin 解析 */
+  QQ_MUSIC_UIN?: string;
+  /** ffmpeg 可执行文件路径；容器里缺省用镜像安装的 ffmpeg */
+  FFMPEG_PATH?: string;
 }
 
 /** 与 src/workers/index.ts 的名单逐项一致：只有用到的分支才要求对应 secret */
@@ -88,6 +97,11 @@ export function readNodeEnv(source: Record<string, string | undefined>): NodeEnv
     QQ_BOT_APP_ID: readOptional(source, 'QQ_BOT_APP_ID') ?? undefined,
     QQ_BOT_APP_SECRET: readOptional(source, 'QQ_BOT_APP_SECRET') ?? undefined,
     QQ_BOT_TOKEN_FILE: readOptional(source, 'QQ_BOT_TOKEN_FILE') ?? undefined,
+    DISCORD_VOICE_GUILD_ID: readOptional(source, 'DISCORD_VOICE_GUILD_ID') ?? undefined,
+    DISCORD_VOICE_CHANNEL_ID: readOptional(source, 'DISCORD_VOICE_CHANNEL_ID') ?? undefined,
+    QQ_MUSIC_COOKIE: readOptional(source, 'QQ_MUSIC_COOKIE') ?? undefined,
+    QQ_MUSIC_UIN: readOptional(source, 'QQ_MUSIC_UIN') ?? undefined,
+    FFMPEG_PATH: readOptional(source, 'FFMPEG_PATH') ?? undefined,
   };
 }
 

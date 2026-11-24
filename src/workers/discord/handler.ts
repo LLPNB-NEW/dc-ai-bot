@@ -16,9 +16,11 @@ import type {
 } from '../../core/types';
 import {
   INTERACTION_TYPE_APPLICATION_COMMAND,
+  INTERACTION_TYPE_MESSAGE_COMPONENT,
   INTERACTION_TYPE_PING,
   MESSAGE_FLAG_EPHEMERAL,
   RESPONSE_TYPE_DEFERRED,
+  RESPONSE_TYPE_DEFERRED_UPDATE,
   RESPONSE_TYPE_MESSAGE,
   RESPONSE_TYPE_PONG,
   findCommand,
@@ -32,6 +34,22 @@ import {
   type DiscordInteraction,
 } from './commands';
 import type { ChatRunner } from './ports';
+import type { AchievementPort } from '../../core/achievements/types';
+import { normalizePanelConfig } from '../../core/achievements/panel';
+import {
+  PANEL_ACTION_HOME,
+  PANEL_ACTION_SHOP_BUY,
+  PANEL_ACTION_SHOP_SELECT,
+  buildAchievementsView,
+  buildHomeView,
+  buildProfileView,
+  buildResultView,
+  buildShopDetailView,
+  buildShopView,
+  parsePanelCustomId,
+  type PanelActionRow,
+  type PanelEmbed,
+} from './panel';
 import { createDiscordRestClient, sendChannelFile, type ChannelRestOptions, type DiscordRestClient } from './rest';
 import { resolveBotDisplayName } from './bot-name';
 import { maybeSendVoice } from './voice-reply';
@@ -65,6 +83,8 @@ export interface InteractionHandlerDeps {
   botName?: string;
   chat: ChatRunner;
   routes: RouteRepository;
+  /** 成就 / 雪花：未装配时 /xiaoxue 回一句未启用 */
+  achievements?: AchievementPort;
   /** §38：假流式切片次数的三层配置；不装配就按编辑器默认值走 */
   replySettings?: ReplySettingsStore;
   /** 语音回复的三层配置；不装配就当作没配（不念） */
@@ -89,7 +109,7 @@ export interface InteractionContext {
 
 export interface InteractionResponseBody {
   type: number;
-  data?: { content?: string; flags?: number };
+  data?: { content?: string; flags?: number; embeds?: PanelEmbed[]; components?: PanelActionRow[] };
 }
 
 export type InteractionHandler = (request: Request, ctx: InteractionContext) => Promise<Response>;
@@ -127,9 +147,177 @@ function deferredResponse(): InteractionResponseBody {
   return { type: RESPONSE_TYPE_DEFERRED, data: {} };
 }
 
+/** 成就类命令的公开结果只发给发起人；deferred 时把 ephemeral 放进 data，编辑原消息不会公开 */
+function deferredEphemeralResponse(): InteractionResponseBody {
+  return { type: RESPONSE_TYPE_DEFERRED, data: { flags: MESSAGE_FLAG_EPHEMERAL } };
+}
+
+function clipMessage(text: string, limit = 1800): string {
+  const trimmed = text.trim();
+  return trimmed.length <= limit ? trimmed : trimmed.slice(0, limit) + '…';
+}
+
+function actorOf(interaction: DiscordInteraction): { userId: string; displayName: string } {
+  const user = interaction.member?.user ?? interaction.user;
+  const userId = user?.id ?? '';
+  const displayName = interaction.member?.nick ?? user?.global_name ?? user?.username ?? userId;
+  return { userId, displayName };
+}
+
+interface PanelTarget {
+  guildId: string;
+  actor: { userId: string; displayName: string };
+  port: AchievementPort;
+  rest: DiscordRestClient;
+}
+
+function panelTarget(runtime: HandlerRuntime, interaction: DiscordInteraction): PanelTarget | Response {
+  const guildId = (interaction.guild_id ?? '').trim();
+  if (guildId === '') return jsonResponse(ephemeralMessage('这个命令只能在服务器里用。'));
+  const port = runtime.deps.achievements;
+  if (port === undefined) return jsonResponse(ephemeralMessage('成就系统还没有启用。'));
+  const actor = actorOf(interaction);
+  if (actor.userId === '') return jsonResponse(ephemeralMessage('拿不到你的用户 ID，稍后再试。'));
+  const token = interaction.token;
+  if (!token) return jsonResponse(ephemeralMessage('交互缺少 token，无法回复。'));
+  const rest = createDiscordRestClient({
+    applicationId: interaction.application_id || runtime.deps.applicationId,
+    interactionToken: token,
+    botToken: runtime.deps.botToken,
+    apiBase: runtime.deps.apiBase,
+    fetch: runtime.deps.fetch,
+  });
+  return { guildId, actor, port, rest };
+}
+
+function isPanelTarget(value: PanelTarget | Response): value is PanelTarget {
+  return !(value instanceof Response);
+}
+
+function panelFailure(rest: DiscordRestClient, userId: string, message: string): Promise<void> {
+  return rest.editOriginalPayload(buildResultView(message, false, userId)).catch(() => undefined);
+}
+
+async function openPanel(runtime: HandlerRuntime, target: PanelTarget): Promise<void> {
+  try {
+    const config = await target.port.getConfig(target.guildId);
+    const panel = normalizePanelConfig(config.panel);
+    if (!panel.enabled) {
+      await panelFailure(target.rest, target.actor.userId, '成就面板已经被管理员关闭了。');
+      return;
+    }
+    const profile = await target.port.profile(target.guildId, target.actor.userId, target.actor.displayName);
+    await target.rest.editOriginalPayload(buildHomeView({ ...config, panel }, profile, target.actor.userId));
+  } catch (error) {
+    runtime.log('成就面板打开失败', error);
+    const message = error instanceof Error ? error.message : String(error);
+    await panelFailure(target.rest, target.actor.userId, '打开面板失败：' + message);
+  }
+}
+
+function panelCommandResponse(
+  ctx: InteractionContext,
+  runtime: HandlerRuntime,
+  interaction: DiscordInteraction,
+): Response {
+  const target = panelTarget(runtime, interaction);
+  if (!isPanelTarget(target)) return target;
+  ctx.waitUntil(openPanel(runtime, target));
+  return jsonResponse(deferredEphemeralResponse());
+}
+
+async function runPanelAction(
+  runtime: HandlerRuntime,
+  target: PanelTarget,
+  action: ReturnType<typeof parsePanelCustomId>,
+  selected: readonly string[],
+): Promise<void> {
+  if (action === null) return;
+  const userId = target.actor.userId;
+  try {
+    const config = await target.port.getConfig(target.guildId);
+    const panel = normalizePanelConfig(config.panel);
+    if (!panel.enabled) {
+      await panelFailure(target.rest, userId, '成就面板已经被管理员关闭了。');
+      return;
+    }
+    if (action.action === PANEL_ACTION_HOME) {
+      const profile = await target.port.profile(target.guildId, userId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildHomeView({ ...config, panel }, profile, userId));
+      return;
+    }
+    if (action.action === 'profile') {
+      const profile = await target.port.profile(target.guildId, userId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildProfileView(profile, userId));
+      return;
+    }
+    if (action.action === 'achievements') {
+      const profile = await target.port.profile(target.guildId, userId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildAchievementsView(profile, userId));
+      return;
+    }
+    if (action.action === 'checkin') {
+      const outcome = await target.port.checkIn(target.guildId, userId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
+      return;
+    }
+    if (action.action === 'gacha') {
+      const outcome = await target.port.gacha(target.guildId, userId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
+      return;
+    }
+    if (action.action === 'shop') {
+      const items = await target.port.shop(target.guildId);
+      await target.rest.editOriginalPayload(buildShopView(items, userId));
+      return;
+    }
+    if (action.action === PANEL_ACTION_SHOP_SELECT) {
+      const itemId = (selected[0] ?? '').trim();
+      const items = await target.port.shop(target.guildId);
+      const item = items.find((candidate) => candidate.id === itemId);
+      if (item === undefined) {
+        await panelFailure(target.rest, userId, '这个商品已经下架或卖光了。');
+        return;
+      }
+      await target.rest.editOriginalPayload(buildShopDetailView(item, userId));
+      return;
+    }
+    if (action.action === PANEL_ACTION_SHOP_BUY) {
+      if (action.itemId === '') {
+        await panelFailure(target.rest, userId, '缺少商品信息，回商店重新选一次。');
+        return;
+      }
+      const outcome = await target.port.buy(target.guildId, userId, action.itemId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
+    }
+  } catch (error) {
+    runtime.log('成就面板操作失败', error);
+    const message = error instanceof Error ? error.message : String(error);
+    await panelFailure(target.rest, userId, '面板操作失败：' + message);
+  }
+}
+
+function panelComponentResponse(
+  ctx: InteractionContext,
+  runtime: HandlerRuntime,
+  interaction: DiscordInteraction,
+): Response {
+  const action = parsePanelCustomId(interaction.data?.custom_id ?? '');
+  if (action === null) return jsonResponse(ephemeralMessage('这个面板已经失效，请重新输入 /xiaoxue。'));
+  const target = panelTarget(runtime, interaction);
+  if (!isPanelTarget(target)) return target;
+  if (action.userId !== target.actor.userId) {
+    return jsonResponse(ephemeralMessage('这个面板不是你的，请自己输入 /xiaoxue 打开。'));
+  }
+  const selected = Array.isArray(interaction.data?.values) ? interaction.data.values : [];
+  ctx.waitUntil(runPanelAction(runtime, target, action, selected));
+  return jsonResponse({ type: RESPONSE_TYPE_DEFERRED_UPDATE });
+}
+
 const HELP_TEXT = [
   '可用命令：',
   '/chat prompt:<内容> — 与模型对话（所有人）',
+  '/xiaoxue — 打开小雪花面板：签到、资料、成就、抽奖、商店（所有人）',
   '/model view:true — 查看本频道当前模型（所有人）',
   '/model provider:<供应商> model:<模型名> — 设置本频道模型（需管理服务器）',
   '/help — 显示本说明（所有人）',
@@ -436,6 +624,9 @@ export function createInteractionHandler(deps: InteractionHandlerDeps): Interact
     }
 
     if (interaction.type === INTERACTION_TYPE_PING) return jsonResponse({ type: RESPONSE_TYPE_PONG });
+    if (interaction.type === INTERACTION_TYPE_MESSAGE_COMPONENT) {
+      return panelComponentResponse(ctx, runtime, interaction);
+    }
     if (interaction.type !== INTERACTION_TYPE_APPLICATION_COMMAND) {
       return textResponse('unsupported interaction type', 400);
     }
@@ -469,6 +660,8 @@ export function createInteractionHandler(deps: InteractionHandlerDeps): Interact
         ctx.waitUntil(runChat(runtime, rest, interaction, prompt));
         return jsonResponse(deferredResponse());
       }
+      case 'xiaoxue':
+        return panelCommandResponse(ctx, runtime, interaction);
       case 'model': {
         if (isModelViewRequest(options)) {
           const found = await resolveFirstRoute(deps.routes, scopeChain(interaction));

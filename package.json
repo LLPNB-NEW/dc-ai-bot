@@ -22,8 +22,10 @@
     "docker:logs": "docker compose logs -f --tail=100"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.2",
     "@hono/node-server": "^1.19.17",
-    "hono": "^4.13.13"
+    "hono": "^4.13.13",
+    "https-proxy-agent": "^7.0.6"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.23.0",

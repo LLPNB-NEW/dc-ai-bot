@@ -2220,3 +2220,255 @@ fieldset.fallbacks legend {
 .page.qq .qq-file input[type='file'] {
   padding: 6px 8px;
 }
+
+
+/* 语音房音乐：单列往下读，频道/点歌/歌单都是同一条管理流程 */
+.page.music {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.row.music-form {
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.row.music-form .field {
+  flex: 1 1 240px;
+  margin-bottom: 0;
+}
+
+.actions.music-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.music-note {
+  margin: 0;
+}
+
+.music-current {
+  margin: 0 0 16px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.music-queue-title {
+  margin-top: 4px;
+}
+
+.music-queue {
+  counter-reset: none;
+}
+
+.music-queue > li {
+  justify-content: flex-start;
+}
+
+.music-index {
+  flex: none;
+  width: 24px;
+  color: var(--muted);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+}
+
+.music-playlists > li {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.music-playlist-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.music-playlist-head .hint {
+  margin: 0;
+  flex: none;
+}
+
+.music-add-song {
+  align-self: flex-end;
+  margin-bottom: 0;
+}
+
+.music-login {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.music-qr {
+  width: 180px;
+  height: 180px;
+  padding: 8px;
+  border-radius: 8px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+
+.music-login-side {
+  flex: 1 1 240px;
+}
+
+.music-login-side .hint {
+  margin-top: 0;
+}
+
+/* §成就 / 雪花：单列页面，列表项竖排展示条件、奖励、发放与流水 */
+.page.achievements {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.page.achievements h3 {
+  margin: 18px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.achievement-tabs {
+  margin-top: 12px;
+}
+
+.row.achievement-form {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.row.achievement-form .field {
+  flex: 1 1 200px;
+  margin-bottom: 0;
+}
+
+.row.achievement-form .field.narrow {
+  flex: 0 1 150px;
+}
+
+.actions.achievement-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions.achievement-actions .hint {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.items.achievement-list > li {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.achievement-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.achievement-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.items.achievement-conditions > li {
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.items.achievement-conditions .field {
+  flex: 1 1 180px;
+  margin-bottom: 0;
+}
+
+.items.achievement-conditions .field.narrow {
+  flex: 0 1 120px;
+}
+
+.items.achievement-grants > li {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.achievement-grant-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.items.achievement-unlocks > li,
+.items.achievement-ledger > li {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.achievement-delta {
+  min-width: 56px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.achievement-delta.plus {
+  color: var(--ok);
+}
+
+.achievement-delta.minus {
+  color: var(--danger);
+}
+
+.achievement-panel-editor {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.achievement-panel-editor h2 {
+  margin-top: 0;
+}
+
+.achievement-panel-editor > .field {
+  margin-bottom: 12px;
+}
+
+.items.achievement-panel-buttons > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.achievement-panel-button-head {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.items.achievement-panel-buttons .field {
+  flex: 1 1 200px;
+  margin-bottom: 0;
+}
+
+.items.achievement-panel-buttons .field.narrow {
+  flex: 0 1 100px;
+}
+
+.items.achievement-panel-buttons .row.checkbox {
+  margin-bottom: 0;
+  min-height: 36px;
+}

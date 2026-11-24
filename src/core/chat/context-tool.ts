@@ -1,4 +1,5 @@
 import type { ChatTool, ChatToolCall, ToolCallDelta } from '../types';
+import type { MusicAction, MusicActionKind, MusicRepeatMode } from '../music/port';
 
 /**
  * §55 上下文工具模式：把预设正文、长期记忆摘要与最近历史整份塞进一个工具的描述里，
@@ -195,8 +196,8 @@ export function accumulateToolCalls(chunks: Iterable<ToolCallDelta>): ChatToolCa
  * 工具定义：context 本体（描述就是整份上下文）+ 回复工具。
  * context 的唯一参数是 query：模型只是想「翻一下设定」时也得有个参数可填，语义上留空 = 全读。
  */
-export function buildContextTools(body: string): ChatTool[] {
-  return [
+export function buildContextTools(body: string, musicDescription = '', achievementDescription = ''): ChatTool[] {
+  const tools: ChatTool[] = [
     {
       type: 'function',
       function: {
@@ -212,6 +213,156 @@ export function buildContextTools(body: string): ChatTool[] {
     },
     replyToolDefinition(),
   ];
+  // 音乐工具只在真的配了语音房时下发；模型自己判断该不该调，不再由 gateway 拦文本命令。
+  if (musicDescription.trim() !== '') tools.push(musicToolDefinition(musicDescription));
+  // 成就工具只做只读查询与免费签到：抽奖、购买只存在于 /xiaoxue 面板，模型没有扣雪花的权限。
+  if (achievementDescription.trim() !== '') tools.push(achievementToolDefinition(achievementDescription));
+  return tools;
+}
+
+/** 成就工具名：只读查询 + 免费签到，绝不带扣款动作。 */
+export const ACHIEVEMENT_TOOL_NAME = 'achievements';
+
+export type AchievementToolAction = 'status' | 'checkin' | 'shop';
+
+const ACHIEVEMENT_TOOL_ACTIONS: readonly AchievementToolAction[] = ['status', 'checkin', 'shop'];
+
+/**
+ * 描述只留技术标签和实时状态：什么时候调用由预设里的「雪花/成就」段负责。
+ * 抽奖、购买不在 enum 里，模型即使想花钱也只能提示用户去 /xiaoxue 面板。
+ */
+export function achievementToolDefinition(description: string): ChatTool {
+  return {
+    type: 'function',
+    function: {
+      name: ACHIEVEMENT_TOOL_NAME,
+      description: '雪花与成就查询。\n\n当前状态：\n' + description,
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['status', 'checkin', 'shop'],
+            description: 'status 看余额/签到/成就进度；checkin 每日签到；shop 看雪花商店',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  };
+}
+
+/** 解析 achievements 调用；非法 action 返回 null（调用方当没调过，不执行任何副作用）。 */
+export function achievementActionOf(calls: readonly ChatToolCall[]): { action: AchievementToolAction } | null {
+  const call = calls.find((item) => item.name === ACHIEVEMENT_TOOL_NAME);
+  if (call === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const action = readActionField(parsed as Record<string, unknown>, 'action') as AchievementToolAction;
+  if (!ACHIEVEMENT_TOOL_ACTIONS.includes(action)) return null;
+  return { action };
+}
+
+/** 音乐工具名：只在上下文工具模式里出现，普通模式不解析 tool_calls。 */
+export const MUSIC_TOOL_NAME = 'music';
+
+/**
+ * 工具描述只留技术标签和实时状态：什么时候调用、参数怎么填由预设里的「点歌」段负责。
+ * 当前频道、正在放什么、收藏歌单仍要带给模型，它才有足够上下文执行。
+ */
+export function musicToolDefinition(description: string): ChatTool {
+  return {
+    type: 'function',
+    function: {
+      name: MUSIC_TOOL_NAME,
+      description: '语音房音乐控制。\n\n当前状态：\n' + description,
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['play', 'playlist', 'skip', 'stop', 'queue', 'now', 'join', 'leave', 'mode'],
+            description: '要执行的音乐操作',
+          },
+          query: { type: 'string', description: 'play 时的歌名，可以带歌手；playlist 时可填歌单链接' },
+          playlist: { type: 'string', description: 'playlist 时的 QQ 歌单链接/ID，或收藏歌单名字' },
+          channelId: { type: 'string', description: 'join 时的语音频道 ID；留空用默认频道' },
+          shuffle: { type: 'boolean', description: '随机播放开关；mode 时用。随机播放歌单时要同时传 action=playlist、playlist=链接、shuffle=true' },
+          repeat: {
+            type: 'string',
+            enum: ['off', 'one', 'all'],
+            description: 'mode 时的循环方式；one 单曲循环，all 列表循环，off 不循环',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  };
+}
+
+const MUSIC_ACTIONS: readonly MusicActionKind[] = [
+  'play',
+  'playlist',
+  'skip',
+  'stop',
+  'queue',
+  'now',
+  'join',
+  'leave',
+  'mode',
+];
+
+const MUSIC_REPEAT_MODES: readonly MusicRepeatMode[] = ['off', 'one', 'all'];
+
+function readActionField(parsed: Record<string, unknown>, key: string): string {
+  const value = parsed[key];
+  return typeof value === 'string' ? value.trim().slice(0, 500) : '';
+}
+
+function readBooleanField(parsed: Record<string, unknown>, key: string): boolean | undefined {
+  const value = parsed[key];
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function readRepeatField(parsed: Record<string, unknown>): MusicRepeatMode | undefined {
+  const value = readActionField(parsed, 'repeat');
+  return MUSIC_REPEAT_MODES.find((mode) => mode === value);
+}
+
+/**
+ * 解析 music 调用；非法 action 返回 null（调用方当没调过，不执行任何副作用）。
+ * query / playlist 都允许互相兜底：模型有时把链接塞进 query，或把歌名塞进 playlist。
+ */
+export function musicActionOf(calls: readonly ChatToolCall[]): MusicAction | null {
+  const call = calls.find((item) => item.name === MUSIC_TOOL_NAME);
+  if (call === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const action = readActionField(record, 'action') as MusicActionKind;
+  if (!MUSIC_ACTIONS.includes(action)) return null;
+  const query = readActionField(record, 'query');
+  const playlist = readActionField(record, 'playlist');
+  const channelId = readActionField(record, 'channelId');
+  const shuffle = readBooleanField(record, 'shuffle');
+  const repeat = readRepeatField(record);
+  const result: MusicAction = { action };
+  if (query !== '') result.query = query;
+  if (playlist !== '') result.playlist = playlist;
+  if (channelId !== '') result.channelId = channelId;
+  if (shuffle !== undefined) result.shuffle = shuffle;
+  if (repeat !== undefined) result.repeat = repeat;
+  return result;
 }
 
 /** 回复工具的定义：两条工具列表（含 context / 只留回复）共用同一份，参数形状不许分叉 */

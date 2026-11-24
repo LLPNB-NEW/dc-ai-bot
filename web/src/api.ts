@@ -4514,3 +4514,1012 @@ function pickPresetPayload(raw: unknown): unknown {
   const record = toRecord(raw);
   return 'preset' in record ? record.preset : raw;
 }
+
+
+// ---------------------------------------------------------------------------
+// 语音房音乐控制卡：聊天里的点歌由主模型判断，这里只给管理员补位和管歌单。
+// ---------------------------------------------------------------------------
+
+export interface MusicTrack {
+  mid: string;
+  name: string;
+  singers: string[];
+  durationSec: number;
+}
+
+export interface MusicChannel {
+  id: string;
+  name: string;
+}
+
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  count: number;
+  createdAt: string;
+}
+
+export type MusicRepeatMode = 'off' | 'one' | 'all';
+
+export interface MusicStatus {
+  configured: boolean;
+  connected: boolean;
+  channelId?: string;
+  channelName?: string;
+  current: MusicTrack | null;
+  queue: MusicTrack[];
+  channels: MusicChannel[];
+  playlists: MusicPlaylist[];
+  shuffle: boolean;
+  repeat: MusicRepeatMode;
+  /** 是否已有可用的 QQ 音乐 Cookie（环境变量或扫码登录保存的）。 */
+  cookieConfigured: boolean;
+}
+
+export interface MusicOutcome {
+  ok: boolean;
+  message: string;
+}
+
+function toMusicTrack(raw: unknown): MusicTrack | null {
+  const source = toRecord(raw);
+  const mid = toNonEmptyString(source.mid);
+  const name = toNonEmptyString(source.name);
+  if (mid === null || name === null) return null;
+  const singers = Array.isArray(source.singers)
+    ? source.singers.filter((item): item is string => typeof item === 'string')
+    : [];
+  return { mid, name, singers, durationSec: toFiniteNumber(source.durationSec) ?? 0 };
+}
+
+function toMusicChannel(raw: unknown): MusicChannel | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  const name = toNonEmptyString(source.name);
+  return id === null || name === null ? null : { id, name };
+}
+
+function toMusicRepeatMode(raw: unknown): MusicRepeatMode {
+  return raw === 'one' || raw === 'all' ? raw : 'off';
+}
+
+function toMusicPlaylist(raw: unknown): MusicPlaylist | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  const name = toNonEmptyString(source.name);
+  if (id === null || name === null) return null;
+  return {
+    id,
+    name,
+    count: Math.max(0, Math.trunc(toFiniteNumber(source.count) ?? 0)),
+    createdAt: typeof source.createdAt === 'string' ? source.createdAt : '',
+  };
+}
+
+/** GET /api/music/status；坏条目丢掉，不让一个空 mid 把整页打不开。 */
+export async function fetchMusicStatus(): Promise<MusicStatus> {
+  const source = toRecord(await request<unknown>('GET', '/api/music/status'));
+  const tracks: MusicTrack[] = [];
+  if (Array.isArray(source.queue)) {
+    for (const entry of source.queue) {
+      const track = toMusicTrack(entry);
+      if (track !== null) tracks.push(track);
+    }
+  }
+  const channels: MusicChannel[] = [];
+  if (Array.isArray(source.channels)) {
+    for (const entry of source.channels) {
+      const channel = toMusicChannel(entry);
+      if (channel !== null) channels.push(channel);
+    }
+  }
+  const playlists: MusicPlaylist[] = [];
+  if (Array.isArray(source.playlists)) {
+    for (const entry of source.playlists) {
+      const playlist = toMusicPlaylist(entry);
+      if (playlist !== null) playlists.push(playlist);
+    }
+  }
+  const status: MusicStatus = {
+    configured: source.configured === true,
+    connected: source.connected === true,
+    current: toMusicTrack(source.current),
+    queue: tracks,
+    channels,
+    playlists,
+    shuffle: source.shuffle === true,
+    repeat: toMusicRepeatMode(source.repeat),
+    cookieConfigured: source.cookieConfigured === true,
+  };
+  const channelId = toNonEmptyString(source.channelId);
+  const channelName = toNonEmptyString(source.channelName);
+  if (channelId !== null) status.channelId = channelId;
+  if (channelName !== null) status.channelName = channelName;
+  return status;
+}
+
+async function musicOutcome(path: string, body?: unknown): Promise<MusicOutcome> {
+  const source = toRecord(await request<unknown>('POST', path, body));
+  return { ok: source.ok === true, message: typeof source.message === 'string' ? source.message : '' };
+}
+
+export function musicJoin(channelId?: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/join', channelId === undefined ? {} : { channelId });
+}
+
+export function musicLeave(): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/leave');
+}
+
+export function musicSkip(): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/skip');
+}
+
+export function musicStop(): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/stop');
+}
+
+export function musicPlay(query: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/play', { query });
+}
+
+export function musicPlayPlaylist(ref: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/playlist', { ref });
+}
+
+export function musicSetMode(mode: { shuffle?: boolean; repeat?: MusicRepeatMode }): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/mode', mode);
+}
+
+export function createMusicPlaylist(name: string, source: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/playlists', { name, source });
+}
+
+export function addMusicPlaylistSong(id: string, query: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/playlists/' + encodeURIComponent(id) + '/songs', { query });
+}
+
+export async function deleteMusicPlaylistSong(id: string, index: number): Promise<MusicOutcome> {
+  const source = toRecord(
+    await request<unknown>('DELETE', '/api/music/playlists/' + encodeURIComponent(id) + '/songs/' + String(index)),
+  );
+  return { ok: source.ok === true, message: typeof source.message === 'string' ? source.message : '' };
+}
+
+export async function deleteMusicPlaylist(id: string): Promise<MusicOutcome> {
+  const source = toRecord(await request<unknown>('DELETE', '/api/music/playlists/' + encodeURIComponent(id)));
+  return { ok: source.ok === true, message: typeof source.message === 'string' ? source.message : '' };
+}
+
+export type MusicQrLoginStatus = 'waiting' | 'scanned' | 'expired' | 'refused' | 'done' | 'error';
+
+export interface MusicQrLoginStart {
+  id: string;
+  imageDataUrl: string;
+  expiresAt: number;
+}
+
+export interface MusicQrLoginPoll {
+  status: MusicQrLoginStatus;
+  message?: string;
+}
+
+function toMusicQrLoginStatus(raw: unknown): MusicQrLoginStatus {
+  if (raw === 'waiting' || raw === 'scanned' || raw === 'expired' || raw === 'refused' || raw === 'done') {
+    return raw;
+  }
+  return 'error';
+}
+
+/** 取一张手机 QQ 登录二维码；Cookie 只在服务端保存。 */
+export async function startMusicQrLogin(): Promise<MusicQrLoginStart> {
+  const source = toRecord(await request<unknown>('POST', '/api/music/login/qr'));
+  const id = toNonEmptyString(source.id);
+  const imageDataUrl = toNonEmptyString(source.imageDataUrl);
+  if (id === null || imageDataUrl === null) throw new Error('服务器返回的二维码数据不完整');
+  return {
+    id,
+    imageDataUrl,
+    expiresAt: toFiniteNumber(source.expiresAt) ?? 0,
+  };
+}
+
+export async function pollMusicQrLogin(id: string): Promise<MusicQrLoginPoll> {
+  const source = toRecord(await request<unknown>('GET', '/api/music/login/qr/' + encodeURIComponent(id)));
+  const message = typeof source.message === 'string' ? source.message : '';
+  const result: MusicQrLoginPoll = { status: toMusicQrLoginStatus(source.status) };
+  if (message !== '') result.message = message;
+  return result;
+}
+
+export function describeMusicError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 501 || error.code === 'MUSIC_UNAVAILABLE') return '当前部署没有启用语音房音乐';
+    if (error.status === 400 || error.code === 'BAD_REQUEST') return '请求参数不完整，检查一下频道、歌名或歌单';
+    if (error.status === 502 || error.code === 'QR_LOGIN_FAILED') {
+      const message = typeof error.payload.message === 'string' ? error.payload.message : '';
+      return message !== '' ? message : '获取 QQ 登录二维码失败，稍后再试';
+    }
+  }
+  return '音乐操作失败：' + describeError(error);
+}
+
+// ---------------------------------------------------------------------------
+// 成就 / 雪花后台：签到与抽奖配置、成就定义、抽奖池、身份组商店、用户余额与发放。
+// 形状对齐 src/core/achievements/types.ts；未知枚举与坏条目一律丢弃或兜底，
+// 避免一条脏数据把整页打挂。
+// ---------------------------------------------------------------------------
+
+export type AchievementMatchMode = 'all' | 'any';
+
+export const ACHIEVEMENT_MATCH_MODES: AchievementMatchMode[] = ['all', 'any'];
+
+export const ACHIEVEMENT_MATCH_MODE_LABELS: Record<AchievementMatchMode, string> = {
+  all: '全部条件达成（all）',
+  any: '任一条件达成（any）',
+};
+
+export type AchievementConditionType =
+  | 'messages'
+  | 'channel_messages'
+  | 'keyword_messages'
+  | 'member_days'
+  | 'has_role'
+  | 'checkin_count'
+  | 'checkin_streak'
+  | 'snowflakes_earned'
+  | 'snowflakes_spent'
+  | 'gacha_rolls'
+  | 'achievements_unlocked'
+  | 'manual'
+  | 'custom_progress';
+
+export const ACHIEVEMENT_CONDITION_TYPES: AchievementConditionType[] = [
+  'messages',
+  'channel_messages',
+  'keyword_messages',
+  'member_days',
+  'has_role',
+  'checkin_count',
+  'checkin_streak',
+  'snowflakes_earned',
+  'snowflakes_spent',
+  'gacha_rolls',
+  'achievements_unlocked',
+  'manual',
+  'custom_progress',
+];
+
+export const ACHIEVEMENT_CONDITION_LABELS: Record<AchievementConditionType, string> = {
+  messages: '总发言数',
+  channel_messages: '指定频道发言数',
+  keyword_messages: '含关键词发言数',
+  member_days: '入群天数',
+  has_role: '拥有身份组',
+  checkin_count: '签到次数',
+  checkin_streak: '连续签到天数',
+  snowflakes_earned: '累计获得雪花',
+  snowflakes_spent: '累计消费雪花',
+  gacha_rolls: '抽奖次数',
+  achievements_unlocked: '已解锁成就数',
+  manual: '手动触发',
+  custom_progress: '自定义进度',
+};
+
+export const ACHIEVEMENT_CONDITION_KEY_LABELS: Partial<Record<AchievementConditionType, string>> = {
+  channel_messages: '频道 ID',
+  keyword_messages: '关键词',
+  has_role: '身份组 ID',
+  custom_progress: '自定义进度键',
+};
+
+export interface AchievementCondition {
+  type: AchievementConditionType;
+  value: number;
+  key?: string;
+}
+
+export type AchievementPanelFeature = 'checkin' | 'profile' | 'achievements' | 'gacha' | 'shop';
+
+export const ACHIEVEMENT_PANEL_FEATURES: AchievementPanelFeature[] = [
+  'checkin',
+  'profile',
+  'achievements',
+  'gacha',
+  'shop',
+];
+
+export const ACHIEVEMENT_PANEL_FEATURE_LABELS: Record<AchievementPanelFeature, string> = {
+  checkin: '签到',
+  profile: '我的资料',
+  achievements: '成就',
+  gacha: '抽奖',
+  shop: '商店',
+};
+
+export interface AchievementPanelButton {
+  feature: AchievementPanelFeature;
+  label: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface AchievementPanelConfig {
+  enabled: boolean;
+  title: string;
+  description: string;
+  footer: string;
+  buttons: AchievementPanelButton[];
+}
+
+export const DEFAULT_ACHIEVEMENT_PANEL: AchievementPanelConfig = {
+  enabled: true,
+  title: '小雪花面板',
+  description: '签到、看成就、抽奖、逛商店，都在这里。',
+  footer: '',
+  buttons: [
+    { feature: 'checkin', label: '签到', enabled: true, order: 0 },
+    { feature: 'profile', label: '我的资料', enabled: true, order: 10 },
+    { feature: 'achievements', label: '成就', enabled: true, order: 20 },
+    { feature: 'gacha', label: '抽奖', enabled: true, order: 30 },
+    { feature: 'shop', label: '商店', enabled: true, order: 40 },
+  ],
+};
+
+export interface AchievementConfig {
+  timezone: string;
+  checkinBase: number;
+  streakStep: number;
+  streakCap: number;
+  gachaCost: number;
+  pityThreshold: number;
+  duplicateSnowflakes: number;
+  announceChannelId: string;
+  panel: AchievementPanelConfig;
+}
+
+export const ACHIEVEMENT_CONFIG_DEFAULTS: AchievementConfig = {
+  timezone: 'Asia/Shanghai',
+  checkinBase: 10,
+  streakStep: 2,
+  streakCap: 20,
+  gachaCost: 100,
+  pityThreshold: 20,
+  duplicateSnowflakes: 50,
+  announceChannelId: '',
+  panel: DEFAULT_ACHIEVEMENT_PANEL,
+};
+
+export interface AchievementConfigInput extends AchievementConfig {
+  guildId: string;
+}
+
+export interface AchievementItem {
+  id: string;
+  guildId: string;
+  name: string;
+  description: string;
+  conditionDescription: string;
+  roleId: string;
+  rewardSnowflakes: number;
+  matchMode: AchievementMatchMode;
+  conditions: AchievementCondition[];
+  enabled: boolean;
+  sort: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AchievementInput = Omit<AchievementItem, 'id' | 'guildId' | 'createdAt' | 'updatedAt'>;
+
+export type GachaKind = 'snowflakes' | 'achievement' | 'role' | 'empty';
+
+export const GACHA_KINDS: GachaKind[] = ['snowflakes', 'achievement', 'role', 'empty'];
+
+export const GACHA_KIND_LABELS: Record<GachaKind, string> = {
+  snowflakes: '雪花',
+  achievement: '成就',
+  role: '身份组',
+  empty: '空奖项',
+};
+
+export interface GachaItem {
+  id: string;
+  guildId: string;
+  kind: GachaKind;
+  label: string;
+  weight: number;
+  stock: number | null;
+  snowflakes: number;
+  achievementId: string;
+  roleId: string;
+  durationDays: number;
+  duplicateSnowflakes: number;
+  enabled: boolean;
+  sort: number;
+}
+
+export type GachaInput = Omit<GachaItem, 'id' | 'guildId'>;
+
+export interface ShopItem {
+  id: string;
+  guildId: string;
+  name: string;
+  description: string;
+  roleId: string;
+  price: number;
+  durationDays: number;
+  stock: number | null;
+  enabled: boolean;
+  sort: number;
+}
+
+export type ShopInput = Omit<ShopItem, 'id' | 'guildId'>;
+
+export interface AchievementOverview {
+  config: AchievementConfig;
+  achievements: AchievementItem[];
+  gacha: GachaItem[];
+  shop: ShopItem[];
+}
+
+export interface DiscordRoleOption {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  managed: boolean;
+  assignable: boolean;
+}
+
+export interface AchievementUserSummary {
+  guildId: string;
+  userId: string;
+  displayName: string;
+  balance: number;
+  totalEarned: number;
+  totalSpent: number;
+  messages: number;
+  checkinCount: number;
+  checkinStreak: number;
+  lastCheckinDay: string;
+  gachaRolls: number;
+  pityCounter: number;
+  updatedAt: string;
+}
+
+export interface AchievementUnlock {
+  achievementId: string;
+  name: string;
+  source: string;
+  unlockedAt: string;
+}
+
+export interface AchievementRoleGrant {
+  id: string;
+  guildId: string;
+  userId: string;
+  roleId: string;
+  roleName?: string;
+  source: string;
+  sourceId: string;
+  expiresAt: string | null;
+  status: string;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AchievementLedgerEntry {
+  delta: number;
+  balanceAfter: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface AchievementUserDetail extends AchievementUserSummary {
+  unlocks: AchievementUnlock[];
+  grants: AchievementRoleGrant[];
+  ledger: AchievementLedgerEntry[];
+}
+
+export interface AchievementProgressInput {
+  guildId: string;
+  userId: string;
+  key: string;
+  delta: number;
+  eventId: string;
+}
+
+function toAchievementInt(raw: unknown, fallback: number): number {
+  const value = toFiniteNumber(raw);
+  return value === undefined ? fallback : Math.round(value);
+}
+
+function toAchievementFlag(raw: unknown, fallback: boolean): boolean {
+  return typeof raw === 'boolean' ? raw : fallback;
+}
+
+function toAchievementMatchMode(raw: unknown): AchievementMatchMode {
+  return raw === 'any' ? 'any' : 'all';
+}
+
+function toAchievementConditionType(raw: unknown): AchievementConditionType | null {
+  if (typeof raw !== 'string') return null;
+  for (const type of ACHIEVEMENT_CONDITION_TYPES) {
+    if (type === raw) return type;
+  }
+  return null;
+}
+
+function toAchievementCondition(raw: unknown): AchievementCondition | null {
+  const source = toRecord(raw);
+  const type = toAchievementConditionType(source.type);
+  if (type === null) return null;
+  const condition: AchievementCondition = { type, value: toAchievementInt(source.value, 0) };
+  const key = toNonEmptyString(source.key);
+  if (key !== null) condition.key = key;
+  return condition;
+}
+
+function toAchievementConditions(raw: unknown): AchievementCondition[] {
+  if (!Array.isArray(raw)) return [];
+  const conditions: AchievementCondition[] = [];
+  for (const entry of raw) {
+    const condition = toAchievementCondition(entry);
+    if (condition !== null) conditions.push(condition);
+  }
+  return conditions;
+}
+
+function toGachaKind(raw: unknown): GachaKind | null {
+  if (typeof raw !== 'string') return null;
+  for (const kind of GACHA_KINDS) {
+    if (kind === raw) return kind;
+  }
+  return null;
+}
+
+function toNullableStock(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const value = toFiniteNumber(raw);
+  if (value === undefined) return null;
+  return Math.max(0, Math.round(value));
+}
+
+function toAchievementPanelFeature(raw: unknown): AchievementPanelFeature | null {
+  return ACHIEVEMENT_PANEL_FEATURES.find((feature) => feature === raw) ?? null;
+}
+
+function toAchievementPanel(raw: unknown): AchievementPanelConfig {
+  const source = toRecord(raw);
+  const defaults = DEFAULT_ACHIEVEMENT_PANEL;
+  const byFeature = new Map<AchievementPanelFeature, AchievementPanelButton>();
+  for (const button of defaults.buttons) byFeature.set(button.feature, { ...button });
+  if (Array.isArray(source.buttons)) {
+    for (const entry of source.buttons) {
+      const rawButton = toRecord(entry);
+      const feature = toAchievementPanelFeature(rawButton.feature);
+      if (feature === null) continue;
+      const fallback = byFeature.get(feature);
+      if (fallback === undefined) continue;
+      const label = typeof rawButton.label === 'string' ? rawButton.label.trim() : '';
+      const order = toFiniteNumber(rawButton.order);
+      byFeature.set(feature, {
+        feature,
+        label: label === '' ? fallback.label : label,
+        enabled: toAchievementFlag(rawButton.enabled, fallback.enabled),
+        order: order === undefined ? fallback.order : Math.round(order),
+      });
+    }
+  }
+  const buttons = [...byFeature.values()].sort((left, right) => left.order - right.order);
+  const title = typeof source.title === 'string' ? source.title.trim() : '';
+  return {
+    enabled: toAchievementFlag(source.enabled, defaults.enabled),
+    title: title === '' ? defaults.title : title,
+    description: typeof source.description === 'string' ? source.description : defaults.description,
+    footer: typeof source.footer === 'string' ? source.footer : defaults.footer,
+    buttons,
+  };
+}
+
+function toAchievementConfig(raw: unknown): AchievementConfig {
+  const source = toRecord(raw);
+  const defaults = ACHIEVEMENT_CONFIG_DEFAULTS;
+  return {
+    timezone: toNonEmptyString(source.timezone) ?? defaults.timezone,
+    checkinBase: toAchievementInt(source.checkinBase, defaults.checkinBase),
+    streakStep: toAchievementInt(source.streakStep, defaults.streakStep),
+    streakCap: toAchievementInt(source.streakCap, defaults.streakCap),
+    gachaCost: toAchievementInt(source.gachaCost, defaults.gachaCost),
+    pityThreshold: toAchievementInt(source.pityThreshold, defaults.pityThreshold),
+    duplicateSnowflakes: toAchievementInt(source.duplicateSnowflakes, defaults.duplicateSnowflakes),
+    announceChannelId: toNonEmptyString(source.announceChannelId) ?? '',
+    panel: toAchievementPanel(source.panel),
+  };
+}
+
+function toAchievementItem(raw: unknown, index: number): AchievementItem | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  return {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    name: toNonEmptyString(source.name) ?? '',
+    description: toNonEmptyString(source.description) ?? '',
+    conditionDescription: toNonEmptyString(source.conditionDescription) ?? '',
+    roleId: toNonEmptyString(source.roleId) ?? '',
+    rewardSnowflakes: toAchievementInt(source.rewardSnowflakes, 0),
+    matchMode: toAchievementMatchMode(source.matchMode),
+    conditions: toAchievementConditions(source.conditions),
+    enabled: toAchievementFlag(source.enabled, true),
+    sort: toAchievementInt(source.sort, index),
+    createdAt: toNonEmptyString(source.createdAt) ?? '',
+    updatedAt: toNonEmptyString(source.updatedAt) ?? '',
+  };
+}
+
+function toAchievementItems(raw: unknown): AchievementItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: AchievementItem[] = [];
+  for (const entry of raw) {
+    const item = toAchievementItem(entry, items.length);
+    if (item !== null) items.push(item);
+  }
+  return items;
+}
+
+function toGachaItem(raw: unknown, index: number): GachaItem | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  const kind = toGachaKind(source.kind);
+  if (id === null || kind === null) return null;
+  return {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    kind,
+    label: toNonEmptyString(source.label) ?? '',
+    weight: toAchievementInt(source.weight, 1),
+    stock: toNullableStock(source.stock),
+    snowflakes: toAchievementInt(source.snowflakes, 0),
+    achievementId: toNonEmptyString(source.achievementId) ?? '',
+    roleId: toNonEmptyString(source.roleId) ?? '',
+    durationDays: toAchievementInt(source.durationDays, 0),
+    duplicateSnowflakes: toAchievementInt(source.duplicateSnowflakes, 0),
+    enabled: toAchievementFlag(source.enabled, true),
+    sort: toAchievementInt(source.sort, index),
+  };
+}
+
+function toGachaItems(raw: unknown): GachaItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: GachaItem[] = [];
+  for (const entry of raw) {
+    const item = toGachaItem(entry, items.length);
+    if (item !== null) items.push(item);
+  }
+  return items;
+}
+
+function toShopItem(raw: unknown, index: number): ShopItem | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  return {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    name: toNonEmptyString(source.name) ?? '',
+    description: toNonEmptyString(source.description) ?? '',
+    roleId: toNonEmptyString(source.roleId) ?? '',
+    price: toAchievementInt(source.price, 0),
+    durationDays: toAchievementInt(source.durationDays, 0),
+    stock: toNullableStock(source.stock),
+    enabled: toAchievementFlag(source.enabled, true),
+    sort: toAchievementInt(source.sort, index),
+  };
+}
+
+function toShopItems(raw: unknown): ShopItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ShopItem[] = [];
+  for (const entry of raw) {
+    const item = toShopItem(entry, items.length);
+    if (item !== null) items.push(item);
+  }
+  return items;
+}
+
+function toDiscordRoleOption(raw: unknown): DiscordRoleOption | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  return {
+    id,
+    name: toNonEmptyString(source.name) ?? '',
+    color: toAchievementInt(source.color, 0),
+    position: toAchievementInt(source.position, 0),
+    managed: toAchievementFlag(source.managed, false),
+    assignable: toAchievementFlag(source.assignable, true),
+  };
+}
+
+function toAchievementUserSummary(raw: unknown): AchievementUserSummary | null {
+  const source = toRecord(raw);
+  const userId = toNonEmptyString(source.userId);
+  if (userId === null) return null;
+  return {
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    userId,
+    displayName: toNonEmptyString(source.displayName) ?? '',
+    balance: toAchievementInt(source.balance, 0),
+    totalEarned: toAchievementInt(source.totalEarned, 0),
+    totalSpent: toAchievementInt(source.totalSpent, 0),
+    messages: toAchievementInt(source.messages, 0),
+    checkinCount: toAchievementInt(source.checkinCount, 0),
+    checkinStreak: toAchievementInt(source.checkinStreak, 0),
+    lastCheckinDay: toNonEmptyString(source.lastCheckinDay) ?? '',
+    gachaRolls: toAchievementInt(source.gachaRolls, 0),
+    pityCounter: toAchievementInt(source.pityCounter, 0),
+    updatedAt: toNonEmptyString(source.updatedAt) ?? '',
+  };
+}
+
+function toAchievementUserSummaries(raw: unknown): AchievementUserSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const users: AchievementUserSummary[] = [];
+  for (const entry of raw) {
+    const user = toAchievementUserSummary(entry);
+    if (user !== null) users.push(user);
+  }
+  return users;
+}
+
+function toAchievementUnlock(raw: unknown): AchievementUnlock | null {
+  const source = toRecord(raw);
+  const achievementId = toNonEmptyString(source.achievementId);
+  if (achievementId === null) return null;
+  return {
+    achievementId,
+    name: toNonEmptyString(source.name) ?? '',
+    source: toNonEmptyString(source.source) ?? '',
+    unlockedAt: toNonEmptyString(source.unlockedAt) ?? '',
+  };
+}
+
+function toAchievementRoleGrant(raw: unknown): AchievementRoleGrant | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  const grant: AchievementRoleGrant = {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    userId: toNonEmptyString(source.userId) ?? '',
+    roleId: toNonEmptyString(source.roleId) ?? '',
+    source: toNonEmptyString(source.source) ?? '',
+    sourceId: toNonEmptyString(source.sourceId) ?? '',
+    expiresAt: toNonEmptyString(source.expiresAt),
+    status: toNonEmptyString(source.status) ?? 'pending',
+    error: toNonEmptyString(source.error) ?? '',
+    createdAt: toNonEmptyString(source.createdAt) ?? '',
+    updatedAt: toNonEmptyString(source.updatedAt) ?? '',
+  };
+  const roleName = toNonEmptyString(source.roleName);
+  if (roleName !== null) grant.roleName = roleName;
+  return grant;
+}
+
+function toAchievementLedgerEntry(raw: unknown): AchievementLedgerEntry {
+  const source = toRecord(raw);
+  return {
+    delta: toAchievementInt(source.delta, 0),
+    balanceAfter: toAchievementInt(source.balanceAfter, 0),
+    reason: toNonEmptyString(source.reason) ?? '',
+    createdAt: toNonEmptyString(source.createdAt) ?? '',
+  };
+}
+
+function toAchievementUserDetail(raw: unknown): AchievementUserDetail | null {
+  const summary = toAchievementUserSummary(raw);
+  if (summary === null) return null;
+  const source = toRecord(raw);
+  const unlocks: AchievementUnlock[] = [];
+  if (Array.isArray(source.unlocks)) {
+    for (const entry of source.unlocks) {
+      const unlock = toAchievementUnlock(entry);
+      if (unlock !== null) unlocks.push(unlock);
+    }
+  }
+  const grants: AchievementRoleGrant[] = [];
+  if (Array.isArray(source.grants)) {
+    for (const entry of source.grants) {
+      const grant = toAchievementRoleGrant(entry);
+      if (grant !== null) grants.push(grant);
+    }
+  }
+  const ledger: AchievementLedgerEntry[] = [];
+  if (Array.isArray(source.ledger)) {
+    for (const entry of source.ledger) ledger.push(toAchievementLedgerEntry(entry));
+  }
+  return { ...summary, unlocks, grants, ledger };
+}
+
+export async function fetchAchievementOverview(guildId: string): Promise<AchievementOverview> {
+  const payload = await request<Record<string, unknown>>(
+    'GET',
+    '/api/achievements?guildId=' + encodeURIComponent(guildId),
+  );
+  return {
+    config: toAchievementConfig(payload.config),
+    achievements: toAchievementItems(payload.achievements),
+    gacha: toGachaItems(payload.gacha),
+    shop: toShopItems(payload.shop),
+  };
+}
+
+export async function fetchDiscordRoles(guildId: string): Promise<DiscordRoleOption[]> {
+  const payload = await request<Record<string, unknown>>(
+    'GET',
+    '/api/discord/roles?guildId=' + encodeURIComponent(guildId),
+  );
+  if (!Array.isArray(payload.roles)) return [];
+  const roles: DiscordRoleOption[] = [];
+  for (const entry of payload.roles) {
+    const role = toDiscordRoleOption(entry);
+    if (role !== null) roles.push(role);
+  }
+  return roles;
+}
+
+export async function searchAchievementUsers(
+  guildId: string,
+  query: string,
+  limit = 50,
+): Promise<AchievementUserSummary[]> {
+  const path =
+    '/api/achievements/users?guildId=' +
+    encodeURIComponent(guildId) +
+    '&query=' +
+    encodeURIComponent(query) +
+    '&limit=' +
+    String(limit);
+  const payload = await request<Record<string, unknown>>('GET', path);
+  return toAchievementUserSummaries(payload.users);
+}
+
+export async function fetchAchievementUser(guildId: string, userId: string): Promise<AchievementUserDetail> {
+  const payload = await request<Record<string, unknown>>(
+    'GET',
+    '/api/achievements/users/' + encodeURIComponent(userId) + '?guildId=' + encodeURIComponent(guildId),
+  );
+  const user = toAchievementUserDetail(payload.user);
+  if (user === null) throw new Error('服务器返回的用户数据缺少 userId');
+  return user;
+}
+
+export async function saveAchievementConfig(input: AchievementConfigInput): Promise<void> {
+  await request<Record<string, unknown>>('PUT', '/api/achievements/config', input);
+}
+
+export async function createAchievement(guildId: string, input: AchievementInput): Promise<void> {
+  await request<Record<string, unknown>>('POST', '/api/achievements', { guildId, ...input });
+}
+
+export async function updateAchievement(id: string, guildId: string, input: AchievementInput): Promise<void> {
+  await request<Record<string, unknown>>('PUT', '/api/achievements/' + encodeURIComponent(id), {
+    guildId,
+    ...input,
+  });
+}
+
+export async function deleteAchievement(id: string, guildId: string): Promise<void> {
+  await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/achievements/' + encodeURIComponent(id) + '?guildId=' + encodeURIComponent(guildId),
+  );
+}
+
+export async function createGachaItem(guildId: string, input: GachaInput): Promise<void> {
+  await request<Record<string, unknown>>('POST', '/api/achievements/gacha', { guildId, ...input });
+}
+
+export async function updateGachaItem(id: string, guildId: string, input: GachaInput): Promise<void> {
+  await request<Record<string, unknown>>('PUT', '/api/achievements/gacha/' + encodeURIComponent(id), {
+    guildId,
+    ...input,
+  });
+}
+
+export async function deleteGachaItem(id: string, guildId: string): Promise<void> {
+  await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/achievements/gacha/' + encodeURIComponent(id) + '?guildId=' + encodeURIComponent(guildId),
+  );
+}
+
+export async function createShopItem(guildId: string, input: ShopInput): Promise<void> {
+  await request<Record<string, unknown>>('POST', '/api/achievements/shop', { guildId, ...input });
+}
+
+export async function updateShopItem(id: string, guildId: string, input: ShopInput): Promise<void> {
+  await request<Record<string, unknown>>('PUT', '/api/achievements/shop/' + encodeURIComponent(id), {
+    guildId,
+    ...input,
+  });
+}
+
+export async function deleteShopItem(id: string, guildId: string): Promise<void> {
+  await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/achievements/shop/' + encodeURIComponent(id) + '?guildId=' + encodeURIComponent(guildId),
+  );
+}
+
+export async function adjustUserSnowflakes(
+  guildId: string,
+  userId: string,
+  delta: number,
+  reason: string,
+): Promise<number | null> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/users/' + encodeURIComponent(userId) + '/adjust',
+    { guildId, delta, reason },
+  );
+  return toFiniteNumber(payload.balance) ?? null;
+}
+
+export async function grantAchievementToUser(
+  guildId: string,
+  userId: string,
+  achievementId: string,
+): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/users/' + encodeURIComponent(userId) + '/grant',
+    { guildId, achievementId },
+  );
+  return toNonEmptyString(payload.message) ?? '已提交成就发放';
+}
+
+export async function grantUserRole(
+  guildId: string,
+  userId: string,
+  roleId: string,
+  durationDays: number,
+): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/users/' + encodeURIComponent(userId) + '/roles',
+    { guildId, roleId, durationDays },
+  );
+  return toNonEmptyString(payload.message) ?? '已提交身份组发放';
+}
+
+export async function revokeUserRole(guildId: string, userId: string, roleId: string): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/achievements/users/' +
+      encodeURIComponent(userId) +
+      '/roles/' +
+      encodeURIComponent(roleId) +
+      '?guildId=' +
+      encodeURIComponent(guildId),
+  );
+  return toNonEmptyString(payload.message) ?? '已撤销身份组';
+}
+
+export async function retryRoleGrant(guildId: string, grantId: string): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/roles/' + encodeURIComponent(grantId) + '/retry',
+    { guildId },
+  );
+  return toNonEmptyString(payload.message) ?? '已重新提交发放';
+}
+
+export async function pushAchievementProgress(input: AchievementProgressInput): Promise<string> {
+  const payload = await request<Record<string, unknown>>('POST', '/api/achievements/progress', input);
+  return toNonEmptyString(payload.message) ?? '已记录进度';
+}

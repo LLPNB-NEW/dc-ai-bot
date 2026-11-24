@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_ACHIEVEMENT_CONFIG } from '../src/core/achievements/types';
+import type { AchievementPort, AchievementProfile } from '../src/core/achievements/types';
 import type { ReactionRequest, TurnContext, TurnResult } from '../src/core/types';
 import { createSecretBox } from '../src/workers/crypto/secretbox';
 import { createRepositories } from '../src/workers/db/d1-repository';
@@ -126,6 +128,21 @@ function commandPayload(name: string, options: CommandOptionInput[], payloadOpti
     data: { name, options },
   };
   if (payloadOptions.omitToken) delete payload.token;
+  return payload;
+}
+
+function componentPayload(customId: string, values: string[] = []) {
+  const payload: Record<string, unknown> = {
+    id: 'interaction-component',
+    application_id: APPLICATION_ID,
+    type: 3,
+    token: INTERACTION_TOKEN,
+    guild_id: GUILD_ID,
+    channel_id: CHANNEL_ID,
+    member: { user: { id: 'user-1', username: 'alice', global_name: 'Alice' }, permissions: NO_BITS },
+    data: { custom_id: customId, component_type: 3 },
+  };
+  if (values.length > 0) (payload.data as Record<string, unknown>).values = values;
   return payload;
 }
 
@@ -524,5 +541,209 @@ describe('服务器昵称（§64）', () => {
 
     expect(spy.contexts).toHaveLength(1);
     expect(spy.contexts[0].botName).toBe('示例角色');
+  });
+});
+describe('成就与雪花命令', () => {
+  const profile: AchievementProfile = {
+    guildId: GUILD_ID,
+    userId: 'user-1',
+    displayName: 'Alice',
+    balance: 120,
+    checkinCount: 3,
+    checkinStreak: 2,
+    messages: 12,
+    unlockedCount: 1,
+    totalAchievements: 2,
+    achievements: [
+      {
+        achievementId: 'ach-1',
+        name: '话痨',
+        description: '',
+        conditionDescription: '聊满十句就会解锁',
+        unlockedAt: '2026-11-25T00:00:00.000Z',
+        lines: ['发言 12/10'],
+      },
+      {
+        achievementId: 'ach-2',
+        name: '常客',
+        description: '',
+        conditionDescription: '常来签到就会解锁',
+        unlockedAt: '',
+        lines: ['签到 3/7'],
+      },
+    ],
+  };
+
+  function fakePort(calls: string[]): AchievementPort {
+    return {
+      available: () => true,
+      describe: async () => '',
+      getConfig: async () => {
+        calls.push('config');
+        return DEFAULT_ACHIEVEMENT_CONFIG;
+      },
+      profile: async () => {
+        calls.push('profile');
+        return profile;
+      },
+      checkIn: async (guildId: string, userId: string, displayName?: string) => {
+        calls.push('checkin:' + guildId + ':' + userId + ':' + String(displayName));
+        return { ok: true, message: '签到成功！获得 10 雪花', balance: 130 };
+      },
+      gacha: async () => {
+        calls.push('gacha');
+        return { ok: true, message: '抽到了 30 雪花', balance: 30 };
+      },
+      shop: async () => {
+        calls.push('shop');
+        return [
+          {
+            id: 'shop-1',
+            guildId: GUILD_ID,
+            name: '猫娘',
+            description: '专属身份组',
+            roleId: 'role-cat',
+            price: 50,
+            durationDays: 30,
+            stock: 3,
+            enabled: true,
+            sort: 0,
+          },
+        ];
+      },
+      buy: async (_guildId: string, _userId: string, itemRef: string) => {
+        calls.push('buy:' + itemRef);
+        return { ok: true, message: '已购买：' + itemRef, balance: 80 };
+      },
+    } as unknown as AchievementPort;
+  }
+
+  it('/xiaoxue 先 defer 成仅自己可见，再 PATCH 出主面板', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+    const { ctx, pending } = createContext();
+
+    const response = await handler(
+      await signedRequest(commandPayload('xiaoxue', [], { permissionBits: NO_BITS })),
+      ctx,
+    );
+    expect(await response.json()).toEqual({ type: 5, data: { flags: 64 } });
+    expect(pending).toHaveLength(1);
+
+    await Promise.all(pending);
+    expect(calls).toEqual(['config', 'profile']);
+    const patch = recorder.calls.find((call) => call.method === 'PATCH');
+    expect(patch?.url).toContain('/webhooks/' + APPLICATION_ID + '/' + INTERACTION_TOKEN + '/messages/@original');
+    const body = patch?.body as { embeds: { title: string }[]; components: { components: { label: string }[] }[] };
+    expect(body.embeds[0].title).toBe('小雪花面板');
+    expect(body.components[0].components.map((item) => item.label)).toEqual([
+      '签到',
+      '我的资料',
+      '成就',
+      '抽奖',
+      '商店',
+    ]);
+  });
+
+  it('组件 profile / checkin 走 defer update 并 PATCH 原消息', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+
+    const profileCtx = createContext();
+    const profileResponse = await handler(
+      await signedRequest(componentPayload('xiaoxue:profile:user-1')),
+      profileCtx.ctx,
+    );
+    expect(await profileResponse.json()).toEqual({ type: 6 });
+    await Promise.all(profileCtx.pending);
+    const profilePatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const profileBody = profilePatch?.body as { embeds: { title: string }[] };
+    expect(profileBody.embeds[0].title).toBe('我的资料');
+
+    const checkinCtx = createContext();
+    await handler(await signedRequest(componentPayload('xiaoxue:checkin:user-1')), checkinCtx.ctx);
+    await Promise.all(checkinCtx.pending);
+    expect(calls).toContain('checkin:' + GUILD_ID + ':user-1:Alice');
+    const checkinPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const checkinBody = checkinPatch?.body as { embeds: { title: string; description: string }[] };
+    expect(checkinBody.embeds[0].title).toBe('完成');
+    expect(checkinBody.embeds[0].description).toContain('签到成功');
+  });
+
+  it('商店选择后显示详情，确认购买才调用 buy', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+
+    const selectCtx = createContext();
+    const selectResponse = await handler(
+      await signedRequest(componentPayload('xiaoxue:shop-select:user-1', ['shop-1'])),
+      selectCtx.ctx,
+    );
+    expect(await selectResponse.json()).toEqual({ type: 6 });
+    await Promise.all(selectCtx.pending);
+    const detailPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const detailBody = detailPatch?.body as {
+      embeds: { title: string }[];
+      components: { components: { label: string; custom_id: string }[] }[];
+    };
+    expect(detailBody.embeds[0].title).toBe('猫娘');
+    expect(detailBody.components[0].components[0]).toMatchObject({
+      label: '确认购买',
+      custom_id: 'xiaoxue:shop-buy:user-1:shop-1',
+    });
+
+    const buyCtx = createContext();
+    await handler(
+      await signedRequest(componentPayload('xiaoxue:shop-buy:user-1:shop-1')),
+      buyCtx.ctx,
+    );
+    await Promise.all(buyCtx.pending);
+    expect(calls).toEqual(['config', 'shop', 'config', 'buy:shop-1']);
+  });
+
+  it('别人的面板 / 未装配 / 面板关闭都给明确提示', async () => {
+    const calls: string[] = [];
+    const { handler } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+    const foreign = await handler(
+      await signedRequest(componentPayload('xiaoxue:profile:user-2')),
+      createContext().ctx,
+    );
+    const foreignBody = (await foreign.json()) as { type: number; data: { content: string; flags: number } };
+    expect(foreignBody.type).toBe(4);
+    expect(foreignBody.data.flags).toBe(64);
+    expect(foreignBody.data.content).toContain('不是你的');
+
+    const plain = makeHandler(createChat(async () => turnResult('不应调用')).chat);
+    const plainResponse = await plain.handler(
+      await signedRequest(commandPayload('xiaoxue', [], { permissionBits: NO_BITS })),
+      createContext().ctx,
+    );
+    const plainBody = (await plainResponse.json()) as { type: number; data: { content: string; flags: number } };
+    expect(plainBody.data.content).toContain('成就系统还没有启用');
+    expect(plainBody.data.flags).toBe(64);
+
+    const closed = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: {
+        ...fakePort(calls),
+        getConfig: async () => ({
+          ...DEFAULT_ACHIEVEMENT_CONFIG,
+          panel: { ...DEFAULT_ACHIEVEMENT_CONFIG.panel, enabled: false },
+        }),
+      } as AchievementPort,
+    });
+    const closedCtx = createContext();
+    await closed.handler(await signedRequest(commandPayload('xiaoxue', [], { permissionBits: NO_BITS })), closedCtx.ctx);
+    await Promise.all(closedCtx.pending);
+    const closedPatch = closed.recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const closedBody = closedPatch?.body as { embeds: { description: string }[] };
+    expect(closedBody.embeds[0].description).toContain('关闭');
   });
 });

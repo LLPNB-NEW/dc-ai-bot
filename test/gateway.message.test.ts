@@ -488,6 +488,25 @@ describe('createChannelClient', () => {
     expect(captured[0].url).toBe('https://example.test/v10/channels/chan-9/typing');
   });
 
+  it('listGuildChannels 解析 GET 响应，只留语音与舞台并按位置排序', async () => {
+    const captured: Captured[] = [];
+    const body = JSON.stringify([
+      { id: 'text-1', name: '文字', type: 0, position: 1 },
+      { id: 'voice-2', name: '常规', type: 2, position: 3 },
+      { id: 'stage-3', name: '舞台', type: 13, position: 2 },
+      { id: 'announce-4', name: '公告', type: 5, position: 0 },
+    ]);
+    const client = createChannelClient({ botToken: 'tok', fetch: fakeFetch(captured, 200, body) });
+    const channels = await client.listGuildChannels?.('guild-1');
+    expect(captured[0].url).toBe(DISCORD_API_BASE + '/guilds/guild-1/channels');
+    expect(captured[0].init?.method).toBe('GET');
+    expect(captured[0].init?.body).toBeUndefined();
+    expect(channels).toEqual([
+      { id: 'stage-3', name: '舞台', type: 13, position: 2 },
+      { id: 'voice-2', name: '常规', type: 2, position: 3 },
+    ]);
+  });
+
   it('非 2xx 时抛出带状态码与响应片段的错误', async () => {
     const captured: Captured[] = [];
     const client = createChannelClient({ botToken: 'tok', fetch: fakeFetch(captured, 403, 'Missing Access') });

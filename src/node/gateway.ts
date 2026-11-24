@@ -19,6 +19,9 @@ import {
   type GatewayEngineHost,
 } from '../workers/gateway/engine';
 import type { SqlDatabase } from '../core/db/sql';
+import type { MusicPort } from '../core/music/port';
+import type { AchievementPort } from '../core/achievements/types';
+import type { IncomingMessage } from '../workers/gateway/message';
 import { createTaskTracker, type TaskTracker } from './wait-until';
 
 export interface NodeGatewayOptions {
@@ -30,11 +33,23 @@ export interface NodeGatewayOptions {
    * 缺了网关照样在线（与 DO 那边缺绑定时的降级一致）。
    */
   keyEncryptionSecret?: string;
+  /** 音乐命令拦截：返回 true 表示这条消息已被音乐服务处理 */
+  onMessage?: (message: IncomingMessage) => Promise<boolean> | boolean;
+  /** 语音事件转发：给 @discordjs/voice 的 adapter 用 */
+  onVoiceEvent?: (name: string, data: unknown) => void;
+  /** 音乐端口懒取：网关先于音乐服务创建，消息到达时才取值 */
+  musicPort?: () => MusicPort | undefined;
+  /** 成就端口懒取：普通消息统计与聊天工具共用同一个服务 */
+  achievementPort?: () => AchievementPort | undefined;
+  /** 普通消息观察：网关只负责触发，统计失败不影响这条消息的回复 */
+  onMessageObserved?: (message: IncomingMessage) => Promise<void> | void;
 }
 
 export interface NodeGateway {
   start(): void;
   stop(): Promise<void>;
+  /** 语音 adapter 的 op4 出口 */
+  send(payload: string): void;
 }
 
 function describeError(error: unknown): string {
@@ -88,8 +103,17 @@ class NodeGatewayHost implements NodeGateway {
       botToken: options.botToken,
       applicationId: options.applicationId,
       keyEncryptionSecret: options.keyEncryptionSecret,
+      onMessage: options.onMessage,
+      onVoiceEvent: options.onVoiceEvent,
+      musicPort: options.musicPort,
+      achievementPort: options.achievementPort,
+      onMessageObserved: options.onMessageObserved,
     };
     this.#engine = createGatewayEngine(host);
+  }
+
+  send(payload: string): void {
+    this.#engine.send(payload);
   }
 
   start(): void {
@@ -166,5 +190,6 @@ export function createNodeGateway(options: NodeGatewayOptions): NodeGateway {
   return {
     start: (): void => host.start(),
     stop: (): Promise<void> => host.stop(),
+    send: (payload: string): void => host.send(payload),
   };
 }

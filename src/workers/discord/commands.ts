@@ -24,6 +24,9 @@ export interface DiscordInteractionOption {
 export interface DiscordInteractionData {
   name?: string;
   options?: DiscordInteractionOption[];
+  custom_id?: string;
+  component_type?: number;
+  values?: string[];
 }
 
 export interface DiscordInteraction {
@@ -40,9 +43,12 @@ export interface DiscordInteraction {
 
 export const INTERACTION_TYPE_PING = 1;
 export const INTERACTION_TYPE_APPLICATION_COMMAND = 2;
+export const INTERACTION_TYPE_MESSAGE_COMPONENT = 3;
 export const RESPONSE_TYPE_PONG = 1;
 export const RESPONSE_TYPE_MESSAGE = 4;
 export const RESPONSE_TYPE_DEFERRED = 5;
+export const RESPONSE_TYPE_DEFERRED_UPDATE = 6;
+export const RESPONSE_TYPE_UPDATE_MESSAGE = 7;
 /** Discord 的 ephemeral 标志位，只能出现在响应 body 里 */
 export const MESSAGE_FLAG_EPHEMERAL = 64;
 export const OPTION_TYPE_STRING = 3;
@@ -105,6 +111,11 @@ export const COMMANDS: readonly DiscordCommandDefinition[] = [
     name: 'help',
     type: 1,
     description: '查看命令用法',
+  },
+  {
+    name: 'xiaoxue',
+    type: 1,
+    description: '打开小雪花面板：签到、资料、成就、抽奖、商店',
   },
 ];
 

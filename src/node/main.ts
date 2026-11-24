@@ -14,7 +14,7 @@
  */
 import { serve, type ServerType } from '@hono/node-server';
 import { existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_SUMMARY_EVERY_MESSAGES, createChatService } from '../core/chat/service';
@@ -34,6 +34,7 @@ import { listGuildEmojis } from '../workers/discord/rest';
 import { pruneDiscordMessage, type PruneTarget } from '../workers/discord/prune';
 import { describeGuildEmojis } from '../workers/emoji/describe';
 import { GATEWAY_BUILD } from '../workers/gateway/engine';
+import { authorDisplayName } from '../workers/gateway/message';
 import { createAdminApp } from '../workers/http/app';
 import type { KeyProber } from '../workers/http/ports';
 import { createFileBackupStore } from './backup-files';
@@ -42,6 +43,12 @@ import { markAllApplied, runMigrations } from './db/migrate';
 import { createSqliteDatabase } from './db/sqlite';
 import { readNodeEnv, type NodeEnv } from './env';
 import { createNodeGateway, type NodeGateway } from './gateway';
+import { createMusicService, type MusicService } from './music/service';
+import { createAchievementService, type AchievementService } from './achievements/service';
+import { AchievementStore } from '../workers/db/achievement-store';
+import { createChannelClient } from '../workers/gateway/channel-rest';
+import { getGuildMember, grantGuildRole, listGuildRoles, removeGuildRole } from '../workers/discord/role-rest';
+import { syncDiscordCommands } from './discord/register-commands';
 import { resolveQqCredentials, type QqCredentials } from './qq/credentials';
 import { createQqGateway, type QqGateway } from './qq';
 import { createEntryHandler } from './http/router';
@@ -174,6 +181,8 @@ function createRequestHandlers(
   env: NodeEnv,
   tracker: TaskTracker,
   qqCredentials: QqCredentials | null,
+  music: MusicService | null,
+  achievements: AchievementService | null,
 ): RequestHandlers {
   const secretBox = createSecretBox(env.KEY_ENCRYPTION_SECRET);
   const data = createRepositories(db, secretBox);
@@ -197,6 +206,8 @@ function createRequestHandlers(
     config: CHAT_CONFIG,
     background: (task: Promise<unknown>) => tracker.waitUntil(task),
     log: sink,
+    music: music ?? undefined,
+    achievements: achievements ?? undefined,
   });
 
   const interaction = createInteractionHandler({
@@ -214,6 +225,7 @@ function createRequestHandlers(
     // §voice：斜杠命令发语音前要现读 judge 三字段，以及三层语气提示词
     ttsSettings: data.ttsSettings,
     ttsStyles: data.ttsStyles,
+    achievements: achievements ?? undefined,
     fetch: runtimeFetch,
   });
 
@@ -299,6 +311,10 @@ function createRequestHandlers(
     probeKey: keyProber,
     // §46：中继没配时装配的是「永远抛」占位，路由据此回 501
     pgErrors: createPgErrorsSource(),
+    // 语音房音乐控制卡：与聊天侧共用同一个 MusicPort
+    music: music ?? undefined,
+    // 成就 / 雪花：后台 CRUD 与聊天工具共用同一个 AchievementPort
+    achievements: achievements ?? undefined,
     // §62：后台删单条短期记忆时，先把 Discord 里那条删掉；没配 token 时它自己回一句原因
     pruneDiscordMessage: (row) => {
       const target: PruneTarget = { channelId: row.channelId ?? '', role: row.role, content: row.content };
@@ -380,6 +396,8 @@ function closeServer(server: ServerType): Promise<void> {
 function installShutdownHandlers(deps: {
   server: ServerType;
   gateway: NodeGateway;
+  music: MusicService | null;
+  achievements: AchievementService | null;
   qq: QqGateway | null;
   tracker: TaskTracker;
 }): void {
@@ -397,6 +415,8 @@ function installShutdownHandlers(deps: {
 
     void (async (): Promise<void> => {
       try {
+        await deps.music?.shutdown();
+        deps.achievements?.shutdown();
         await deps.gateway.stop();
         await deps.qq?.stop();
         await deps.tracker.drain();
@@ -428,7 +448,81 @@ async function start(): Promise<void> {
   const qqCredentials = await resolveQqCredentials();
   if (qqCredentials === null) console.log('[qq] 未找到 QQ 凭证，QQ 渠道不启用');
   else console.log('[qq] 凭证已读取，QQ 渠道启用');
-  const handlers = createRequestHandlers(db, env, tracker, qqCredentials);
+  // 成就 / 雪花：消息观察、聊天只读工具、斜杠命令、后台 CRUD 共用同一个端口。
+  // 身份组客户端只在有 Bot token 时才有意义；没有 token 的部署照常记账，只是发放会失败并退款。
+  const achievementStore = new AchievementStore(db);
+  const channelClient = createChannelClient({ botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch });
+  const roleOptions = { botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch };
+  const achievements = createAchievementService({
+    store: achievementStore,
+    roles: {
+      listRoles: (guildId) => listGuildRoles(roleOptions, guildId),
+      getMember: (guildId, userId) => getGuildMember(roleOptions, guildId, userId),
+      grantRole: (guildId, userId, roleId) => grantGuildRole(roleOptions, guildId, userId, roleId),
+      removeRole: (guildId, userId, roleId) => removeGuildRole(roleOptions, guildId, userId, roleId),
+    },
+    send: (channelId, content) => channelClient.sendMessage(channelId, content),
+    log: (level, message) => (level === 'warn' ? console.warn(message) : console.info(message)),
+  });
+  console.log('[achievements] 成就系统已启用');
+
+  // 语音房点歌：guild 与频道都配了才启用。music 先声明，gateway 的回调通过闭包拿实例。
+  let music: MusicService | null = null;
+  const voiceGuildId = env.DISCORD_VOICE_GUILD_ID;
+  const voiceChannelId = env.DISCORD_VOICE_CHANNEL_ID;
+
+  // 网关只负责「显示在线 + 普通消息聊天」，斜杠命令仍走 /interactions（与 DO 宿主同一套引擎）。
+  // 普通消息不再拦截点歌命令：要不要点歌由主模型在聊天里判断，music 工具才有权进语音房。
+  const gateway = createNodeGateway({
+    db,
+    botToken: env.DISCORD_BOT_TOKEN,
+    applicationId: env.DISCORD_APPLICATION_ID,
+    keyEncryptionSecret: env.KEY_ENCRYPTION_SECRET,
+    onVoiceEvent: (name, data) => music?.handleVoiceEvent(name, data),
+    // 普通消息也走同一个音乐端口；闭包在 createMusicService 完成后才被消息触发
+    musicPort: () => music ?? undefined,
+    achievementPort: () => achievements,
+    // 发言统计必须看到每条人类消息，与「这一轮是否回应」无关；失败只记日志，绝不吞消息
+    onMessageObserved: (message) => {
+      const guildId = message.guildId ?? '';
+      if (guildId === '') return Promise.resolve();
+      return achievements
+        .observeMessage({
+          guildId,
+          userId: message.author.id,
+          displayName: authorDisplayName(message.author),
+          channelId: message.channelId,
+          content: message.content,
+          bot: message.author.bot,
+        })
+        .catch((error: unknown) => {
+          console.warn('[achievements] 记录发言失败：' + describeError(error));
+        });
+    },
+  });
+
+  if (voiceGuildId && voiceChannelId) {
+    music = await createMusicService({
+      guildId: voiceGuildId,
+      voiceChannelId,
+      playlistPath: join(dirname(env.dbPath), 'music-playlists.json'),
+      settingsPath: join(dirname(env.dbPath), 'music-settings.json'),
+      cookiePath: join(dirname(env.dbPath), 'qq-music-cookie.json'),
+      botToken: env.DISCORD_BOT_TOKEN,
+      qqCookie: env.QQ_MUSIC_COOKIE,
+      qqUin: env.QQ_MUSIC_UIN,
+      ffmpegPath: env.FFMPEG_PATH,
+      send: (payload) => gateway.send(payload),
+      fetch: runtimeFetch,
+      loginFetch: runtimeFetch,
+    });
+    console.log('[music] 语音房点歌已启用 guild=' + voiceGuildId + ' channel=' + voiceChannelId);
+  } else {
+    console.log('[music] 未配置 DISCORD_VOICE_GUILD_ID / DISCORD_VOICE_CHANNEL_ID，语音房点歌不启用');
+  }
+
+  // 聊天与后台都拿同一个 MusicPort：未启用时传 null，音乐工具不下发，/api/music 回 501。
+  const handlers = createRequestHandlers(db, env, tracker, qqCredentials, music, achievements);
   try {
     await handlers.loadTimeoutSettings();
   } catch (error) {
@@ -454,13 +548,6 @@ async function start(): Promise<void> {
     process.exit(1);
   });
 
-  // 网关只负责「显示在线 + 普通消息聊天」，斜杠命令仍走 /interactions（与 DO 宿主同一套引擎）
-  const gateway = createNodeGateway({
-    db,
-    botToken: env.DISCORD_BOT_TOKEN,
-    applicationId: env.DISCORD_APPLICATION_ID,
-    keyEncryptionSecret: env.KEY_ENCRYPTION_SECRET,
-  });
   gateway.start();
   // QQ 的 start() 内部已吞掉连接错误并自行重连；这里只兜住意外拒绝，别拖垮 HTTP/Discord
   const qq = handlers.qq;
@@ -470,7 +557,12 @@ async function start(): Promise<void> {
     });
   }
 
-  installShutdownHandlers({ server, gateway, qq, tracker });
+  // 斜杠命令是全局注册：每次启动 PUT 一次，失败不影响聊天，只影响新命令传播
+  void syncDiscordCommands({ applicationId: env.DISCORD_APPLICATION_ID, botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch })
+    .then((count) => console.log('[discord] 已同步 ' + String(count) + ' 条斜杠命令'))
+    .catch((error: unknown) => console.warn('[discord] 同步斜杠命令失败：' + describeError(error)));
+
+  installShutdownHandlers({ server, gateway, music, achievements, qq, tracker });
 }
 
 async function main(): Promise<void> {

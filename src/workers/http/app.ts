@@ -47,6 +47,10 @@ import {
   type WorldBookStore,
   type WorldEntry,
 } from '../../core/prompt/worldbook';
+import type { MusicPort } from '../../core/music/port';
+import { registerMusicRoutes } from './music-routes';
+import type { AchievementPort } from '../../core/achievements/types';
+import { registerAchievementRoutes } from './achievement-routes';
 import type { PresetImportStore } from '../db/d1-repository';
 import { clampPgErrorsLimit, PG_ERRORS_DEFAULT_LIMIT, PgErrorsUnavailableError, type PgErrorsSource } from '../../core/pg-errors';
 import {
@@ -437,6 +441,10 @@ export interface AdminAppDeps {
   executorControl?: ExecutorControlStore;
   /** §35：后台「选择性补记」预览；未接线时 range 端点回 501 */
   previewBackfill?: (key: ChannelKey, range: TimeRange) => Promise<BackfillPreview>;
+  /** 语音房音乐控制卡；Workers 不装配，整组 /api/music 端点回 501 */
+  music?: MusicPort;
+  /** 成就 / 雪花 / 抽奖 / 商店；Workers 不装配，整组 /api/achievements 端点回 501 */
+  achievements?: AchievementPort;
   /** §35：按时间范围补记一段记忆（不动游标）；未接线时 backfill 端点回 501 */
   backfillSummary?: (key: ChannelKey, range: TimeRange) => Promise<BackfillOutcome | null>;
   /** §26.4：频道级记忆配置；没有行时按 memoryDefaults 临时拼一份（updatedAt 空串） */
@@ -3547,6 +3555,9 @@ export function createAdminApp(deps: AdminAppDeps): Hono {
     await store.remove(c.req.param('id'));
     return c.json({ ok: true });
   });
+
+  registerMusicRoutes(app, deps.music);
+  registerAchievementRoutes(app, deps.achievements);
 
   return app;
 }

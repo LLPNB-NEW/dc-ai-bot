@@ -38,6 +38,8 @@ import {
   type PersistedGatewayState,
 } from './protocol';
 import { createChatService } from '../../core/chat/service';
+import type { MusicPort } from '../../core/music/port';
+import type { AchievementPort } from '../../core/achievements/types';
 import { createProviders } from '../../core/providers/index';
 import { expandBroadcast } from '../../core/chat/react';
 import type { SqlDatabase } from '../../core/db/sql';
@@ -113,12 +115,26 @@ export interface GatewayEngineHost extends GatewayHost {
   readonly applicationId?: string;
   readonly keyEncryptionSecret?: string;
   // 语音合成端口不再由宿主注入：后台配置是唯一来源，每轮消息自己读一次（见 #handleMessage）
+  /**
+   * Node 音乐服务的文字命令拦截：返回 true 表示已经处理（通常是发了状态消息），
+   * 这条消息不再进聊天模型。Workers 不注入，普通聊天路径完全不变。
+   */
+  onMessage?: (message: IncomingMessage) => Promise<boolean> | boolean;
+  /** Node 音乐服务：把原始 VOICE_STATE_UPDATE / VOICE_SERVER_UPDATE 转给语音 adapter */
+  onVoiceEvent?: (name: string, data: unknown) => void;
+  /** Node 音乐端口：网关先于音乐服务创建，消息到达时才取值；Workers 不注入 */
+  musicPort?: () => MusicPort | undefined;
+  /** Node 成就端口：普通消息的发言/关键词统计走这里，不吞消息；Workers 不注入 */
+  achievementPort?: () => AchievementPort | undefined;
+  /** 普通消息观察钩子：在「要不要回」判断之前触发，返回的 Promise 由宿主 waitUntil 兜住 */
+  onMessageObserved?: (message: IncomingMessage) => Promise<void> | void;
 }
 
-/** 引擎对外的两个入口：宿主只认这两个（以及 GATEWAY_SHUTDOWN_PATH 那条内部路径） */
+/** 引擎对外的入口：宿主认 fetch/alarm，Node 宿主额外用 send 把语音 op4 写回网关 */
 export interface GatewayEngine {
   fetch(request: Request): Promise<Response>;
   alarm(): Promise<void>;
+  send(payload: string): void;
 }
 
 /** 引擎只对宿主开放：这几个路径不会出现在 default fetch 的任何公开路由里 */
@@ -133,7 +149,7 @@ export const GATEWAY_STATUS_PATH = '/status';
 export const GATEWAY_SHUTDOWN_PATH = '/shutdown';
 
 /** 引擎版本标记：DO 在每次 alarm 打一次、Node 宿主启动时打一次，用来确认线上跑的是哪一版 */
-export const GATEWAY_BUILD = 'commands-prune-2';
+export const GATEWAY_BUILD = 'achievement-4';
 
 /** 握手看门狗：连上了却一直没等到 HELLO 时，靠这次 alarm 把宿主再唤醒一次 */
 const HANDSHAKE_WATCHDOG_MS = 15000;
@@ -571,6 +587,14 @@ class GatewayEngineCore {
 
   /** 网关事件不参与 #queue：模型 + REST 可能跑十几秒，串进去会卡住心跳与重连 */
   #dispatch(name: string, data: unknown): void {
+    if (name === 'VOICE_STATE_UPDATE' || name === 'VOICE_SERVER_UPDATE') {
+      try {
+        this.#host.onVoiceEvent?.(name, data);
+      } catch (error) {
+        console.error('[gateway] 处理语音事件失败：' + describeError(error));
+      }
+      return;
+    }
     if (name !== 'MESSAGE_CREATE') return;
     const message = parseIncomingMessage(data);
     if (message === null) {
@@ -583,6 +607,23 @@ class GatewayEngineCore {
 
   async #handleMessage(message: IncomingMessage): Promise<void> {
     try {
+      // 发言统计先于一切判断：没被 @ 的人类消息也要计入成就，而且绝不能吞掉这条消息。
+      if (this.#host.onMessageObserved !== undefined) {
+        try {
+          const observed = this.#host.onMessageObserved(message);
+          if (observed !== undefined) this.#host.waitUntil(observed);
+        } catch (error) {
+          console.error('[gateway] 成就消息观察失败：' + describeError(error));
+        }
+      }
+      // 音乐命令先于「要不要回」判断：文字频道里的「点歌 晴天」不带 @，也应该被接住。
+      if (this.#host.onMessage !== undefined) {
+        try {
+          if (await this.#host.onMessage(message)) return;
+        } catch (error) {
+          console.error('[gateway] 音乐命令处理失败：' + describeError(error));
+        }
+      }
       const decision = shouldRespond(message, this.#botId());
       if (!decision.respond) {
         // 与「压根没收到事件」区分开：这条日志说明网关投递到了，是我们主动不回
@@ -645,6 +686,9 @@ class GatewayEngineCore {
         ...repos,
         // 音频工具与语音回复共用后台那一行配置；没配 ElevenLabs 时 available() 返回 false，工具不下发
         audio: createStoredAudio(repos.ttsSettings),
+        // 音乐端口同样是懒取：Node 宿主在网关之后才建音乐服务，消息到达时闭包已经完成赋值
+        music: this.#host.musicPort?.(),
+        achievements: this.#host.achievementPort?.(),
         providers: providers(),
         config: MESSAGE_CHAT_CONFIG,
         // 自动摘要走宿主的 waitUntil：回复已经发出，摘要不占回复时延
@@ -1304,6 +1348,11 @@ class GatewayEngineCore {
     console.log(action.message);
   }
 
+  /** Node 语音 adapter 把 op4 写回网关的入口；与内部动作共用同一条 socket */
+  send(payload: string): void {
+    this.#send(payload);
+  }
+
   #send(payload: string): void {
     const socket = this.#socket;
     if (socket === null || socket.readyState !== WebSocket.OPEN) {
@@ -1369,10 +1418,11 @@ class GatewayEngineCore {
  * 建一个引擎：同一份状态机，两个宿主各注入自己的 storage / waitUntil / 凭证。
  * 返出去的对象只有 fetch 与 alarm 两个方法（契约面），内部状态全部关在核心实例里。
  */
-export function createGatewayEngine(host: GatewayHost): GatewayEngine {
+export function createGatewayEngine(host: GatewayEngineHost): GatewayEngine {
   const core = new GatewayEngineCore(host);
   return {
     fetch: (request: Request): Promise<Response> => core.fetch(request),
     alarm: (): Promise<void> => core.alarm(),
+    send: (payload: string): void => core.send(payload),
   };
 }

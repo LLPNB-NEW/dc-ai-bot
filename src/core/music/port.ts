@@ -1,0 +1,119 @@
+/**
+ * 语音房音乐端口：core 只认这组类型，Node 侧实现（QQ 音乐 + @discordjs/voice）在 src/node/music。
+ *
+ * Workers 也会装配 AdminApp / ChatService，所以这里不能 import node:* 或 @discordjs/voice。
+ */
+
+export type MusicActionKind =
+  | 'play'
+  | 'playlist'
+  | 'skip'
+  | 'stop'
+  | 'queue'
+  | 'now'
+  | 'join'
+  | 'leave'
+  | 'mode';
+
+/** 循环方式：off 顺序播完就停，one 单曲循环，all 列表循环。 */
+export type MusicRepeatMode = 'off' | 'one' | 'all';
+
+export interface MusicTrackInfo {
+  mid: string;
+  name: string;
+  singers: string[];
+  durationSec: number;
+}
+
+export interface MusicAction {
+  action: MusicActionKind;
+  /** play 的歌名；playlist 也可用它兜底（模型偶尔把歌单链接塞进 query）。 */
+  query?: string;
+  /** playlist 的 QQ 歌单链接 / ID，或收藏歌单名字 / ID。 */
+  playlist?: string;
+  /** join 的目标语音频道 ID；省略 = 默认频道。 */
+  channelId?: string;
+  /** mode：随机播放开关；play / playlist 也可携带，先切换再播放。 */
+  shuffle?: boolean;
+  /** mode：循环方式；play / playlist 也可携带，先切换再播放。 */
+  repeat?: MusicRepeatMode;
+}
+
+export interface MusicOutcome {
+  ok: boolean;
+  message: string;
+}
+
+export interface MusicChannelInfo {
+  id: string;
+  name: string;
+}
+
+export interface MusicPlaylistSummary {
+  id: string;
+  name: string;
+  count: number;
+  createdAt: string;
+}
+
+/** 手机 QQ 扫码登录状态；scanned 表示已扫、等手机确认。 */
+export type MusicQrLoginStatus = 'waiting' | 'scanned' | 'expired' | 'refused' | 'done' | 'error';
+
+export interface MusicQrLoginStart {
+  id: string;
+  /** image/png 的 data URL，浏览器直接放进 img。 */
+  imageDataUrl: string;
+  expiresAt: number;
+}
+
+export interface MusicQrLoginPoll {
+  status: MusicQrLoginStatus;
+  /** 给页面看的提示；登录成功时是保存结果。 */
+  message?: string;
+}
+
+export interface MusicStatus {
+  configured: boolean;
+  connected: boolean;
+  channelId: string;
+  channelName: string;
+  current: MusicTrackInfo | null;
+  queue: MusicTrackInfo[];
+  channels: MusicChannelInfo[];
+  playlists: MusicPlaylistSummary[];
+  shuffle: boolean;
+  repeat: MusicRepeatMode;
+  /** 是否已有可用的 QQ 音乐 Cookie（环境变量或扫码登录保存的）。 */
+  cookieConfigured?: boolean;
+}
+
+/**
+ * ChatService 只用到 available / describe / execute；后台控制卡用其余方法。
+ * 所有方法都返回可展示的中文结果，不把底层异常直接抛给聊天模型。
+ */
+export interface MusicPort {
+  /** 这个 guild 是否启用了音乐（未配置 / 不是本服 = false，聊天不挂 music 工具）。 */
+  available(guildId: string): boolean;
+  /** 给模型看的当前状态短描述；失败时返回空串，本轮不带 music 工具。 */
+  describe(guildId: string): Promise<string>;
+  execute(guildId: string, action: MusicAction): Promise<MusicOutcome>;
+
+  status(): Promise<MusicStatus>;
+  /** 取一张手机 QQ 登录二维码；未实现时后台隐藏登录入口。 */
+  startQrLogin?(): Promise<MusicQrLoginStart>;
+  /** 轮询扫码状态；成功后 Cookie 已在服务端保存，不会返回给浏览器。 */
+  pollQrLogin?(id: string): Promise<MusicQrLoginPoll>;
+  join(channelId?: string): Promise<MusicOutcome>;
+  leave(): Promise<MusicOutcome>;
+  skip(): Promise<MusicOutcome>;
+  stop(): Promise<MusicOutcome>;
+  play(query: string): Promise<MusicOutcome>;
+  playPlaylist(ref: string): Promise<MusicOutcome>;
+  /** 切换随机 / 循环；只传要改的字段。 */
+  setMode(shuffle?: boolean, repeat?: MusicRepeatMode): Promise<MusicOutcome>;
+
+  createPlaylist(name: string, source: string): Promise<MusicOutcome>;
+  addPlaylistSong(playlistId: string, query: string): Promise<MusicOutcome>;
+  deletePlaylist(playlistId: string): Promise<MusicOutcome>;
+  deletePlaylistSong(playlistId: string, index: number): Promise<MusicOutcome>;
+}

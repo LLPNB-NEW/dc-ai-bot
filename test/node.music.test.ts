@@ -1,0 +1,216 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { PlaylistStore } from '../src/node/music/playlists';
+import { MusicSettingsStore, normalizeRepeatMode } from '../src/node/music/settings';
+import {
+  buildVkeyBody,
+  parsePlaylistId,
+  parsePlaylistPayload,
+  parseSearchPayload,
+  parseVkeyPayload,
+  type Song,
+} from '../src/node/music/qq-music';
+
+const SONG: Song = { mid: '0039MnYb0qxYhV', mediaMid: '003Qui1q2u1Zho', name: '晴天', singers: ['周杰伦'], durationSec: 269, vip: true };
+const SONG_TWO: Song = { mid: '0039MnYb0qxYhW', mediaMid: '0039MnYb0qxYhW', name: '夜曲', singers: ['周杰伦'], durationSec: 226, vip: false };
+
+const tempDirs: string[] = [];
+
+async function tempFile(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'dc-music-'));
+  tempDirs.push(dir);
+  return join(dir, 'music-playlists.json');
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe('QQ 音乐响应解析', () => {
+  it('搜索响应保留歌名、歌手、时长和付费标记，跳过缺字段条目', () => {
+    const songs = parseSearchPayload({
+      data: {
+        song: {
+          list: [
+            {
+              songmid: 'mid-1',
+              media_mid: 'file-1',
+              songname: '晴天',
+              singer: [{ name: '周杰伦' }, { name: '另一位' }],
+              interval: 269,
+              pay: { payplay: 1 },
+            },
+            { songname: '没有 mid' },
+            { songmid: 'mid-2', songname: '免费歌', interval: 0 },
+          ],
+        },
+      },
+    });
+    expect(songs).toEqual([
+      { mid: 'mid-1', mediaMid: 'file-1', name: '晴天', singers: ['周杰伦', '另一位'], durationSec: 269, vip: true },
+      { mid: 'mid-2', mediaMid: 'mid-2', name: '免费歌', singers: [], durationSec: 0, vip: false },
+    ]);
+  });
+
+  it('vkey 响应拼出完整播放地址，缺 purl 或 sip 返回 null', () => {
+    expect(
+      parseVkeyPayload({
+        req_1: {
+          data: {
+            sip: ['https://isure.stream.qqmusic.qq.com/'],
+            midurlinfo: [{ purl: 'M5000039MnYb0qxYhV.mp3?vkey=abc' }],
+          },
+        },
+      }),
+    ).toBe('https://isure.stream.qqmusic.qq.com/M5000039MnYb0qxYhV.mp3?vkey=abc');
+    expect(parseVkeyPayload({ req_1: { data: { sip: ['https://x/'], midurlinfo: [{ purl: '' }] } } })).toBeNull();
+    expect(parseVkeyPayload({ req_1: { data: { sip: [], midurlinfo: [{ purl: 'a.mp3' }] } } })).toBeNull();
+    expect(parseVkeyPayload({})).toBeNull();
+  });
+
+  it('vkey 请求体使用 guid=10000、loginflag=1 与对应后缀', () => {
+    const body = buildVkeyBody('mid-1', 'M500', '123', 'file-1');
+    expect(body).toMatchObject({
+      req_1: {
+        param: {
+          filename: ['M500file-1.mp3'],
+          guid: '10000',
+          songmid: ['mid-1'],
+          uin: '123',
+          loginflag: 1,
+        },
+      },
+      loginUin: '123',
+    });
+    const c400 = buildVkeyBody('mid-1', 'C400', '0', 'file-1');
+    expect(c400).toMatchObject({ req_1: { param: { filename: ['C400file-1.m4a'] } } });
+    expect(buildVkeyBody('mid-2', 'M500', '0')).toMatchObject({ req_1: { param: { filename: ['M500mid-2.mp3'] } } });
+  });
+
+  it('歌单链接、分享文本和裸数字都能取到 disstid，普通文本返回空串', () => {
+    expect(parsePlaylistId('https://y.qq.com/n/ryqq/playlist/8123456789')).toBe('8123456789');
+    expect(parsePlaylistId('https://i.y.qq.com/n2/m/share/details/taoge.html?disstid=123456&hosteuin=abc')).toBe(
+      '123456',
+    );
+    expect(parsePlaylistId('id=987654')).toBe('987654');
+    expect(parsePlaylistId(' 123456 ')).toBe('123456');
+    expect(parsePlaylistId('12')).toBe('');
+    expect(parsePlaylistId('id=abc')).toBe('');
+    expect(parsePlaylistId('晴天')).toBe('');
+  });
+
+  it('歌单响应取歌单名和曲目，缺字段条目跳过，空歌单名回退', () => {
+    expect(
+      parsePlaylistPayload({
+        data: {
+          cdlist: [
+            {
+              dissname: '深夜循环',
+              songlist: [
+                { songmid: 'mid-1', media_mid: 'file-1', songname: '晴天', singer: [{ name: '周杰伦' }], interval: 269 },
+                { songname: '没有 mid' },
+                { songmid: 'mid-2', songname: '夜曲', interval: 226 },
+                { mid: 'mid-3', name: '稻香', singer: [{ name: '周杰伦' }], interval: 223 },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      name: '深夜循环',
+      songs: [
+        { mid: 'mid-1', mediaMid: 'file-1', name: '晴天', singers: ['周杰伦'], durationSec: 269, vip: false },
+        { mid: 'mid-2', mediaMid: 'mid-2', name: '夜曲', singers: [], durationSec: 226, vip: false },
+        { mid: 'mid-3', mediaMid: 'mid-3', name: '稻香', singers: ['周杰伦'], durationSec: 223, vip: false },
+      ],
+    });
+    expect(parsePlaylistPayload({ data: { cdlist: [{ songlist: [] }] } })).toEqual({
+      name: 'QQ 歌单',
+      songs: [],
+    });
+    expect(
+      parsePlaylistPayload({
+        cdlist: [
+          {
+            dissname: '温柔&#10049;循环',
+            songlist: [{ songmid: 'mid-4', songname: 'A&amp;B', singer: [{ name: 'X&#39;Y' }] }],
+          },
+        ],
+      }),
+    ).toEqual({
+      name: '温柔❁循环',
+      songs: [{ mid: 'mid-4', mediaMid: 'mid-4', name: 'A&B', singers: ["X'Y"], durationSec: 0, vip: false }],
+    });
+    expect(parsePlaylistPayload({})).toEqual({ name: 'QQ 歌单', songs: [] });
+  });
+});
+
+describe('收藏歌单存储', () => {
+  it('新建、按 id/名字查找、加歌去重与列表摘要', async () => {
+    const store = new PlaylistStore(await tempFile());
+    expect(await store.list()).toEqual([]);
+
+    const playlist = await store.create(' 深夜循环 ', [SONG]);
+    expect(playlist.name).toBe('深夜循环');
+    expect(playlist.id.startsWith('pl_')).toBe(true);
+    expect(await store.list()).toEqual([
+      { id: playlist.id, name: '深夜循环', count: 1, createdAt: playlist.createdAt },
+    ]);
+    expect((await store.find(playlist.id))?.name).toBe('深夜循环');
+    expect((await store.find(' 深夜循环 '))?.id).toBe(playlist.id);
+    expect(await store.find('不存在')).toBeNull();
+    await expect(store.create('深夜循环', [])).rejects.toThrow('已经有同名歌单了');
+
+    await store.addSong(playlist.id, SONG_TWO);
+    expect((await store.find(playlist.id))?.songs.map((song) => song.name)).toEqual(['晴天', '夜曲']);
+    await expect(store.addSong(playlist.id, SONG)).rejects.toThrow('歌单里已经有这首歌了');
+  });
+
+  it('持久化后重新加载、删歌与删歌单', async () => {
+    const file = await tempFile();
+    const first = new PlaylistStore(file);
+    const created = await first.create('通勤', [SONG, SONG_TWO]);
+    await first.removeSong(created.id, 0);
+
+    const second = new PlaylistStore(file);
+    expect((await second.find(created.id))?.songs.map((song) => song.name)).toEqual(['夜曲']);
+    await second.remove(created.id);
+    expect(await second.list()).toEqual([]);
+
+    const third = new PlaylistStore(file);
+    expect(await third.list()).toEqual([]);
+    await expect(third.remove('missing')).rejects.toThrow('找不到这个歌单');
+    await expect(third.removeSong(created.id, 0)).rejects.toThrow('找不到这个歌单');
+  });
+
+  it('播放模式缺文件用默认，保存后新实例能读回', async () => {
+    const file = (await tempFile()) + '.settings.json';
+    const first = new MusicSettingsStore(file);
+    expect(await first.load()).toEqual({ shuffle: false, repeat: 'off' });
+    await first.save({ shuffle: true, repeat: 'all' });
+    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: true, repeat: 'all' });
+  });
+
+  it('坏 JSON 与非法循环值回退，不把播放卡死', async () => {
+    const file = (await tempFile()) + '.settings.json';
+    await writeFile(file, '{not json', 'utf8');
+    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: false, repeat: 'off' });
+    await writeFile(file, JSON.stringify({ shuffle: true, repeat: 'random' }), 'utf8');
+    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: true, repeat: 'off' });
+    expect(normalizeRepeatMode('one')).toBe('one');
+    expect(normalizeRepeatMode('all')).toBe('all');
+    expect(normalizeRepeatMode(undefined)).toBe('off');
+  });
+
+  it('越界或非整数下标拒绝删歌，空名字拒绝新建', async () => {
+    const store = new PlaylistStore(await tempFile());
+    const playlist = await store.create('测试', [SONG]);
+    await expect(store.removeSong(playlist.id, 1)).rejects.toThrow('这首歌不在歌单里');
+    await expect(store.removeSong(playlist.id, -1)).rejects.toThrow('这首歌不在歌单里');
+    await expect(store.removeSong(playlist.id, 0.5)).rejects.toThrow('这首歌不在歌单里');
+    await expect(store.create('   ', [])).rejects.toThrow('歌单需要一个名字');
+  });
+});
