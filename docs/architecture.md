@@ -6602,7 +6602,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、插队、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能选频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
 
 - 只在一个 guild 生效（`DISCORD_VOICE_GUILD_ID`）。默认语音频道仍由 `DISCORD_VOICE_CHANNEL_ID` 指定，但模型和后台都可以改到该 guild 里 bot 看得见的其他语音/舞台频道。
-- 歌曲来源是 QQ 音乐：单曲搜索与 vkey 播放地址、QQ 歌单链接/ID；另有 bot 自己的收藏歌单，存在本地 JSON 里。
+- 歌曲来源是 QQ 音乐：单曲搜索与 vkey 播放地址、QQ 歌单链接/ID；另有 bot 自己的收藏歌单，存在 SQLite（§98）。
 - 语音里只放歌，不说话（TTS 仍是独立的语音回复功能，见 §44、§90）。
 - 只支持 Node 自托管。语音连接需要常驻进程、UDP 和原生 Opus/DAVE 模块，Cloudflare Workers 跑不了；Workers 侧只装配空的音乐端口，聊天不下发 `music` 工具，`/api/music/*` 统一回 501。
 
@@ -6627,7 +6627,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - `src/node/music/qq-music.ts`：搜索走 `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp`；旧 `client_search_cp` 自 2026-12 起对正常请求也返回 HTTP 500，两者响应结构相同。`search/find/resolve` 依次用 M800、M500、C400 取地址，HEAD 2xx 才算可播；VIP 无 Cookie 时给可读提示。vkey 的 `filename` 必须用搜索/歌单返回的 `media_mid`（没有时回退 `strMediaMid`，再回退 `songmid`）：用 `songmid` 当文件名虽然也能拿到 purl，但 QQ CDN 会返回 404，表现为「没找到能播放的」。新增 `playlist(ref)` 解析 QQ 歌单：支持 `disstid=` / `id=` 链接、`/playlist/<数字>` 与裸数字，接口是 `c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`。QQ 返回的歌单名/歌名里可能带 `&#10049;` 这类数字实体，解析时统一解码，后台与聊天里不显示原始实体。`setCookie(cookie, uin?)` 让扫码登录成功后立即替换登录态，不用重启。
 - `src/node/music/qq-login.ts`：手机 QQ 扫码登录。流程是 `ptqrshow` 取二维码与 `qrsig` -> `ptqrlogin` 轮询（66 未扫、67 已扫待确认、65 过期、68 拒绝、0 成功）-> `check_sig` 取 `p_skey` -> `graph.qq.com/oauth2.0/authorize` 取 `code` -> `musicu.fcg` 的 `QQConnectLogin.LoginServer/QQLogin` 换 `musickey`，最后拼成 `uin` / `qqmusic_uin` / `qm_keyst` / `qqmusic_key`。`check_sig` 有时只回 302 和 `pt_oauth_token`，没有 `p_skey`；这时最多跟 5 跳 qq.com 重定向，沿途收 Cookie，若 Location 直接带 `code` 就跳过 `authorize`。CookieJar 的空值不覆盖已有非空值，避免跳转链后段把有效 `p_skey` 清掉。`hash33` 必须保留：`ptqrtoken` 用初始 0，`g_tk` 用 5381；`auth_time` 取整到秒。二维码 180 秒有效，内存里最多同时保留 3 个会话；Cookie 只在服务端使用，`poll` 的结果永远不会带回浏览器。
 - `src/node/music/qq-cookie.ts`：扫码成功后把 Cookie 写到 `dirname(env.dbPath)/qq-music-cookie.json`（生产是 `/data/qq-music-cookie.json`），临时文件 + rename，文件权限 600；坏文件只 warn 后当未登录，不阻塞启动。
-- `src/node/music/playlists.ts`：收藏歌单存在 `dirname(env.dbPath)/music-playlists.json`（生产是 `/data/music-playlists.json`）。写盘先写同目录临时文件再 rename；同名歌单拒绝创建，同一首歌不重复加入；删歌用 0 基下标。
+- `src/node/music/playlists.ts`：收藏歌单在 SQLite（`music_playlists` / `music_playlist_songs`，迁移 `0051`，见 §98）。同名歌单由 `name_key` 唯一索引拒绝，同一首歌由 `(playlist_id, mid)` 唯一索引拒绝；删歌用 0 基下标，删行与后续 `position` 前移在同一个 `batch` 里。
 - `src/node/music/settings.ts`：随机/循环模式存在 `dirname(env.dbPath)/music-settings.json`（生产是 `/data/music-settings.json`），结构是 `{ shuffle, repeat }`。缺文件或坏 JSON 回默认 `{ shuffle: false, repeat: 'off' }`，`repeat` 只接受 `one`/`all`，其它值回 `off`；写入同样是临时文件 + rename、权限 600。
 - `src/node/main.ts`：先建 gateway（`onVoiceEvent` 用闭包引用 music），只有 `DISCORD_VOICE_GUILD_ID` 与 `DISCORD_VOICE_CHANNEL_ID` 都非空才 `createMusicService`；`createMusicService` 现在是 async，启动时先读 Cookie 文件，读不到再回退 `QQ_MUSIC_COOKIE`，然后把实例同时交给 `createChatService` 与 `createAdminApp`。普通消息不再有 `onMessage` 拦截，所有点歌判断都在模型侧完成。停机时 `await music.shutdown()`，再停 gateway。
 
@@ -6649,7 +6649,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | `QQ_MUSIC_UIN` | 否 | 账号 uin；缺省从 Cookie 的 `uin`/`qqmusic_uin` 解析 |
 | `FFMPEG_PATH` | 否 | 缺省用镜像里的 `ffmpeg` |
 
-两个 Discord ID 任一为空时只打一行「语音房点歌不启用」，bot 其余功能不受影响。§96 本身没有新迁移；§97 另加了 5 个，迁移总数 50。队列与播放历史只在进程内存里，重启即清空；收藏歌单在 `/data/music-playlists.json`，随机/循环模式在 `/data/music-settings.json`，扫码得到的 Cookie 在 `/data/qq-music-cookie.json`，都随数据卷保留。启动时 Cookie 文件优先于 `QQ_MUSIC_COOKIE`；扫码成功会立即替换内存登录态并写文件。
+两个 Discord ID 任一为空时只打一行「语音房点歌不启用」，bot 其余功能不受影响。§96 本身没有新迁移；§97 另加了 5 个；§98 又把收藏歌单搬进库，迁移总数 51。队列与播放历史只在进程内存里，重启即清空；收藏歌单在 SQLite（§98），随机/循环模式在 `/data/music-settings.json`，扫码得到的 Cookie 在 `/data/qq-music-cookie.json`，都随数据卷保留。启动时 Cookie 文件优先于 `QQ_MUSIC_COOKIE`；扫码成功会立即替换内存登录态并写文件。
 
 ### 96.6 已知边界
 
@@ -6661,7 +6661,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 插队只对 `play` / `playlist` 生效，`skip` 仍是立即切歌；多次插队按后进先出，最新一次排在队首；没有单独的优先级队列查看或调整 UI。
 - 随机/循环是单实例的全局设置，不按频道或用户区分；两个频道同时点歌会共用同一个播放队列。
 - 扫码登录只做手机 QQ：微信扫码和 QQ 音乐 App 扫码（MQTT 长连接）没有实现；二维码 3 分钟有效，服务重启后未完成的扫码会话会丢，需要重新点一次。
-- 收藏歌单是单实例本地 JSON，不支持多副本并发写；QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
+- 收藏歌单现在是 SQLite 表（§98），并发写由唯一索引与事务兜住；但音乐服务整体仍是单实例设计——语音连接、播放队列与随机/循环设置都只在进程内存里，没有多副本方案。QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
 - 随机意图兜底只认中文原话里的「随机」和「不要/不用/别/取消/关闭/关掉/停止 + 随机」这几种否定写法；用户用英文 `shuffle` 或更绕的说法时，仍要靠预设让模型自己把 `shuffle=true` 传对。兜底只在 `shuffle` 完全没给时生效，不会覆盖模型明确给出的 `false`。
 - 后台目前没有「查看歌单明细」与「删除歌单内单曲」的 UI；删除单曲的 HTTP 端点已经存在。
 - 同一 bot token 不能双开语音网关；DAVE 端到端加密仍依赖 `@snazzah/davey` 的 Linux 原生模块。
@@ -6761,3 +6761,49 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 镜像退回 `achievement-3` 时，面板仍只显示已解锁成就，聊天描述也仍只报已解锁数量；`condition_description` 列保留但旧版不读，已解锁条目不会显示自定义条件说明，未解锁成就仍隐藏，数据库不用动。再退回 `achievement-2` 时，「成就」页会重新显示未解锁成就的名称与条件，聊天描述也会透露进行中的条件；数据库不用动。再退回 `achievement-1` 时，`/xiaoxue` 面板与 `panel_json` 读写不存在，启动同步会把命令表换回旧的 `/checkin` `/profile` `/gacha` `/shop` `/buy`；数据库里 `0049` 加的列会保留，旧版不读它，也不会报错。再退回 `music-natural-7` 时，成就/签到/抽奖/商店的代码、后台页和斜杠命令都不存在，但 0046–0050 的表与数据保留；旧版不会读这些表。需要彻底回退时先备份 SQLite，再按 `0050` -> `0049` -> `0048` -> `0047` -> `0046` 逆序删列/表/索引；不建议在还有玩家数据时直接删。
 - 只想停用功能：不要清空 `achievement_settings`，也不要把数据库降级；把后台面板总开关关掉，`/xiaoxue` 只回一句「管理员已关闭」；把预设里的「雪花与成就」段停用，聊天就不会再教模型调用。要连命令一起停，需要撤掉 bot 的「管理身份组」并在 Discord 端删除 `/xiaoxue`，或直接回滚镜像。
 - 身份组发放失败不会自动扣第二次款；回滚前先到后台「用户」里把 `failed/pending` 记录处理掉，避免旧版不再提供重试入口。
+
+## 98. 收藏歌单落库（music-store-1，2026-12-02）
+
+### 98.1 需求与边界
+
+收藏歌单是最后一个还躺在进程本地 JSON 里的用户数据（§96.6 把它记为已知边界）。整份文件重写的写法有两个问题：两个进程同时写会把整份收藏写坏，写到一半被杀也一样；同名歌单与重复曲目只靠服务层判断，没有库级约束兜底。这一版把它搬进 SQLite，与消息、成就、雪花共用同一个 `DB`。
+
+- 只换存储，不改能力：`PlaylistStore` 的公开方法（`list/find/create/addSong/removeSong/remove`）、返回结构、错误文案、后台 `/api/music/playlists*` 路由与前端交互都没动。
+- 只影响 Node 自托管：Workers 侧没有音乐端口，收藏歌单本来也不存在。
+- 迁移只加表，不删列、不动旧数据；老部署第一次启动会把 `music-playlists.json` 导进去。
+
+### 98.2 数据
+
+- `migrations/0051_music_playlists.sql`：`music_playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL, created_at TEXT NOT NULL)` 加 `UNIQUE INDEX idx_music_playlists_name_key ON music_playlists(name_key)`；`music_playlist_songs(playlist_id TEXT NOT NULL, position INTEGER NOT NULL, mid TEXT NOT NULL, media_mid TEXT NOT NULL, name TEXT NOT NULL, singers TEXT NOT NULL, duration_sec INTEGER NOT NULL, vip INTEGER NOT NULL, PRIMARY KEY(playlist_id, position))` 加 `UNIQUE INDEX idx_music_playlist_songs_mid ON music_playlist_songs(playlist_id, mid)`。
+- 同名判据落在库上：`name_key` 是 `name.trim().toLowerCase()`，唯一索引负责拒绝；重复曲目由 `(playlist_id, mid)` 唯一索引负责。服务层仍先查一次给出「已经有同名歌单了。」这类可读文案。
+- `singers` 存 JSON 文本数组（`["周杰伦"]`），读出时解析，坏值回空数组，不炸歌单。
+- 顺序靠 `position`：`removeSong` 在同一个 `batch` 里删行再把 `position > index` 整体减一；`SqlDatabase.batch` 在 Node 侧就是同一个事务，不会留下空洞。
+
+### 98.3 代码
+
+- `src/node/music/playlists.ts`：`PlaylistStore` 构造函数从 `(filePath: string)` 改成 `(db: SqlDatabase)`，其余方法签名不变。新增 `importLegacy(filePath): Promise<number>`：读旧 JSON -> 逐份插入（撞 `id` 或 `name_key` 整份跳过）-> 全部处理完才 `rename` 成 `*.imported`。
+- `src/node/music/service.ts`：`MusicServiceOptions.playlistPath` 换成 `db: SqlDatabase` 与 `legacyPlaylistPath?: string`；构造 `PlaylistStore(options.db)`，有 `legacyPlaylistPath` 时先 `await importLegacy(...)`，导入数大于 0 打 `[music] 旧收藏歌单已导入 N 份`。
+- `src/node/main.ts`：把已有的 `db` 传给 `createMusicService`；`legacyPlaylistPath` 仍指 `dirname(env.dbPath)/music-playlists.json`（生产 `/data/music-playlists.json`）。
+- 随机/循环设置（`music-settings.json`）不在本次范围内，仍是本地 JSON。
+
+### 98.4 一次性导入的边界
+
+- 只有旧文件解析成功才改名；坏 JSON 保持原名、不导入、不覆盖——那是用户唯一的副本，留给人看。
+- 撞名（`name_key` 相同）或撞 `id` 的旧歌单整份跳过，不合并、不改别人的收藏。
+- 改名后的 `*.imported` 不会被再次读取，所以重启多跑几次 `importLegacy` 是幂等的（返回 0）。
+- 旧文件不存在时静默返回 0，不阻塞启动。
+
+### 98.5 验证
+
+- 新增 `test/node.music-playlists.test.ts` 11 passed：增删查、同名被拒（`name_key`）、建歌单去重、`addSong` 重复拒、`removeSong` 前移、换连接重开后仍在、`importLegacy` 的导入/改名/撞名跳过/坏 JSON 不改名/无文件返回 0。
+- `test/node.music.test.ts` 五处 `new PlaylistStore(...)` 改为 `tempStore()` / `reopenStore(dbPath)`（内部 `runMigrations` + `createSqliteDatabase`，`afterEach` 容忍 Windows 上库文件被占用）；13 例保持。
+- `test/node.migrate.test.ts` 26 passed：迁移清单加上 `0051_music_playlists.sql`，空库上 51 个迁移全部执行、第二次全 skipped。
+- 全量：主配置 112 files / 2024 passed；Node 配置 16 files / 188 passed + 2 skipped。`npm run typecheck`、`npm run typecheck:web`、`npm run privacy:scan`（357 个文件）均通过。
+- 真实部署的旧 JSON 导入不在自动化范围内：部署后看一次 `[music] 旧收藏歌单已导入 N 份` 与 `/data/music-playlists.json.imported` 是否出现即可。
+
+### 98.6 回滚
+
+- 镜像退回 `bot-names-2` 时，收藏歌单又回到 `/data/music-playlists.json`：改动前的文件还在（已被改名成 `.imported`），但这一版新增的收藏只在库里，旧版看不到。`0051` 的两张表保留，旧版不读它，也不报错。
+- 要保住回滚后的收藏，回滚前先从库里导出：`SELECT playlist_id, position, mid, media_mid, name, singers, duration_sec, vip FROM music_playlist_songs ORDER BY playlist_id, position`，再按 `music-playlists.json` 的形状写回。
+- 只想停用：清空 `DISCORD_VOICE_GUILD_ID` 或 `DISCORD_VOICE_CHANNEL_ID` 后重启即可，表留着不占空间；删表要另加迁移，不建议。
+

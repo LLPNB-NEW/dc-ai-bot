@@ -60,6 +60,7 @@ const EXPECTED_FILES = [
   '0048_gacha_shop.sql',
   '0049_achievement_panel.sql',
   '0050_achievement_condition_description.sql',
+  '0051_music_playlists.sql',
 ];
 
 const ROOT = mkdtempSync(join(tmpdir(), 'dc-ai-bot-migrate-'));

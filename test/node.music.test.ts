@@ -1,8 +1,11 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { runMigrations } from '../src/node/db/migrate';
+import { createSqliteDatabase } from '../src/node/db/sqlite';
 import { PlaylistStore } from '../src/node/music/playlists';
 import { MusicSettingsStore, normalizeRepeatMode } from '../src/node/music/settings';
 import { requeueFinished } from '../src/node/music/service';
@@ -21,14 +24,39 @@ const SONG_TWO: Song = { mid: '0039MnYb0qxYhW', mediaMid: '0039MnYb0qxYhW', name
 
 const tempDirs: string[] = [];
 
+const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+
 async function tempFile(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'dc-music-'));
   tempDirs.push(dir);
   return join(dir, 'music-playlists.json');
 }
 
+/** 收藏歌单落库（迁移 0051）：建一个跑完全部迁移的临时库，再在它上面开 PlaylistStore */
+async function tempStore(): Promise<{ store: PlaylistStore; dbPath: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'dc-music-'));
+  tempDirs.push(dir);
+  const dbPath = join(dir, 'app.db');
+  await runMigrations(dbPath, MIGRATIONS_DIR);
+  return { store: new PlaylistStore(createSqliteDatabase(dbPath)), dbPath };
+}
+
+/** 换一个新连接重开同一个库：验证「重启后还在」 */
+async function reopenStore(dbPath: string): Promise<PlaylistStore> {
+  return new PlaylistStore(createSqliteDatabase(dbPath));
+}
+
 afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  // 收藏歌单现在落在 sqlite 里：SqlDatabase 契约没有 close()，Windows 上库文件删不掉就留给系统临时目录
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      try {
+        await rm(dir, { recursive: true, force: true });
+      } catch {
+        // EBUSY：连接还开着，断言不受影响
+      }
+    }),
+  );
 });
 
 describe('QQ 音乐响应解析', () => {
@@ -185,7 +213,7 @@ describe('QQ 音乐响应解析', () => {
 
 describe('收藏歌单存储', () => {
   it('新建、按 id/名字查找、加歌去重与列表摘要', async () => {
-    const store = new PlaylistStore(await tempFile());
+    const { store } = await tempStore();
     expect(await store.list()).toEqual([]);
 
     const playlist = await store.create(' 深夜循环 ', [SONG]);
@@ -205,17 +233,16 @@ describe('收藏歌单存储', () => {
   });
 
   it('持久化后重新加载、删歌与删歌单', async () => {
-    const file = await tempFile();
-    const first = new PlaylistStore(file);
+    const { store: first, dbPath } = await tempStore();
     const created = await first.create('通勤', [SONG, SONG_TWO]);
     await first.removeSong(created.id, 0);
 
-    const second = new PlaylistStore(file);
+    const second = await reopenStore(dbPath);
     expect((await second.find(created.id))?.songs.map((song) => song.name)).toEqual(['夜曲']);
     await second.remove(created.id);
     expect(await second.list()).toEqual([]);
 
-    const third = new PlaylistStore(file);
+    const third = await reopenStore(dbPath);
     expect(await third.list()).toEqual([]);
     await expect(third.remove('missing')).rejects.toThrow('找不到这个歌单');
     await expect(third.removeSong(created.id, 0)).rejects.toThrow('找不到这个歌单');
@@ -241,7 +268,7 @@ describe('收藏歌单存储', () => {
   });
 
   it('越界或非整数下标拒绝删歌，空名字拒绝新建', async () => {
-    const store = new PlaylistStore(await tempFile());
+    const { store } = await tempStore();
     const playlist = await store.create('测试', [SONG]);
     await expect(store.removeSong(playlist.id, 1)).rejects.toThrow('这首歌不在歌单里');
     await expect(store.removeSong(playlist.id, -1)).rejects.toThrow('这首歌不在歌单里');

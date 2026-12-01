@@ -505,7 +505,9 @@ async function start(): Promise<void> {
     music = await createMusicService({
       guildId: voiceGuildId,
       voiceChannelId,
-      playlistPath: join(dirname(env.dbPath), 'music-playlists.json'),
+      db,
+      // 旧收藏歌单 JSON：有就导一次，导完 playlists.ts 自己改名成 .imported
+      legacyPlaylistPath: join(dirname(env.dbPath), 'music-playlists.json'),
       settingsPath: join(dirname(env.dbPath), 'music-settings.json'),
       cookiePath: join(dirname(env.dbPath), 'qq-music-cookie.json'),
       botToken: env.DISCORD_BOT_TOKEN,

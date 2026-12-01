@@ -42,6 +42,7 @@ import type {
   MusicStatus,
   MusicTrackInfo,
 } from '../../core/music/port';
+import type { SqlDatabase } from '../../core/db/sql';
 import { createChannelClient, type ChannelClient, type DiscordChannel } from '../../workers/gateway/channel-rest';
 import { loadQqCookie, saveQqCookie } from './qq-cookie';
 import { QrLoginManager, type LoginFetch } from './qq-login';
@@ -59,8 +60,10 @@ export interface MusicServiceOptions {
   qqCookie?: string;
   qqUin?: string;
   ffmpegPath?: string;
-  /** 收藏歌单 JSON 路径；默认跟 DB 同目录，由 main 传进来 */
-  playlistPath: string;
+  /** 收藏歌单落库用的那个库（迁移 0051 建表）；以前是一个 JSON 文件 */
+  db: SqlDatabase;
+  /** 旧的 music-playlists.json 路径：有就导一次，导完改名成 .imported 留档 */
+  legacyPlaylistPath?: string;
   /** 随机 / 循环模式 JSON 路径；与收藏歌单同目录 */
   settingsPath: string;
   /** 扫码登录保存的 Cookie JSON 路径；与收藏歌单同目录 */
@@ -191,7 +194,11 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
       }
     },
   });
-  const playlists = new PlaylistStore(options.playlistPath);
+  const playlists = new PlaylistStore(options.db);
+  if (options.legacyPlaylistPath !== undefined) {
+    const imported = await playlists.importLegacy(options.legacyPlaylistPath);
+    if (imported > 0) console.log('[music] 旧收藏歌单已导入 ' + String(imported) + ' 份');
+  }
   const settingsStore = new MusicSettingsStore(options.settingsPath);
   const storedSettings = await settingsStore.load();
   const ffmpegPath = options.ffmpegPath ?? process.env.FFMPEG_PATH ?? 'ffmpeg';

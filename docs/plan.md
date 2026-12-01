@@ -11,26 +11,26 @@
 | 优先 | 事项 | 现状证据 | 改动面 | 风险 / 前置 |
 |---|---|---|---|---|
 | P1 | **语音气泡**：原生语音消息 + 波形 | `docs/architecture.md:3304` 自己写着「留待下一步」。发附件只塞了文件：`src/workers/discord/rest.ts:140-167` 的 `payload_json` 里只有 `allowed_mentions`，没有 `flags` / `duration_secs` / `waveform`；音频固定 mp3（`rest.ts:125-126`） | `src/workers/discord/rest.ts`、`src/core/voice/tts.ts`（三处 `:198/:260/:404`）、`src/workers/gateway/engine.ts:916`、Node 侧共用同一 rest | **先做 30 分钟可行性验证再排期**：Discord 原生语音消息要 OGG/Opus 容器，TTS 给的是 mp3，而 Workers/Node 侧都没有转码器。拿一个真 ogg 手动打一次 `flags=8192`，确认气泡能出来、再谈波形与时长 |
-| P2 | **收藏歌单从 JSON 迁到 D1** | `src/node/music/playlists.ts:3` 注释「单实例进程，一个 JSON 文件就够」；路径在 `src/node/main.ts:508`；`docs/architecture.md:6664` 记为已知限制 | 新迁移（下一个号是 0051）+ Node 仓储 + `playlists.ts` + 测试 | 不是新功能，是可靠性：多副本写同一份 JSON 会把整份收藏写坏。迁移要带一次性导入与回滚说明 |
+| ~~P2~~ | ~~收藏歌单从 JSON 迁到 D1~~ **已完成**（`music-store-1`）：迁移 `0051_music_playlists.sql` 两张表、`playlists.ts` 改走 `SqlDatabase`、旧 JSON 一次性导入后改名 `.imported` | `docs/architecture.md` §98；`test/node.music-playlists.test.ts` 11 例 | — | — |
 | P3 | **图片附件落库**（「以后让它回看那张图」） | `docs/architecture.md:1195`：「图片不落库…要的话得先加附件表」；网关现在用完即弃（同形状的窄化在 `src/workers/gateway/audio.ts:78-99`） | 迁移 + 消息写入 + 历史注入 + 上下文工具 | 本轮最大的一块；要决定留存策略（大小上限、清理、隐私）后才能动 |
 | P4 | **QQ 媒体上行** | `docs/architecture.md:5844`；`src/node/qq/index.ts:55` 的 `QQ_IMAGE_NOTE`、`:166` 只往回复里塞一句提示 | `src/node/qq/protocol.ts`（发消息入口 `:318`）+ `index.ts` + 测试 | 先确认开放平台（`api.sgroup.qq.com`）在当前 appid 下给了富媒体上行权限；没权限就整项搁置 |
 | P5 | **摘要模型分层**（频道 / 服务器各用各的） | `docs/architecture.md:6122`：「只有一份全局配置…本版做不到」 | 迁移 + 读侧解析 + 后台摘要页 | 与提示词三层同构，参照 §1604 一带的分层做法，别另造一套 |
 | P6 | **SillyTavern 预设的 `placement`**（after / 深度注入） | `docs/architecture.md:3841`；`src/core/prompt/sillytavern.ts:226` 恒为 `'before'` | 导入器 + 提示词拼装 | 影响注入顺序，得先定「多个 after 段谁在前」 |
 | P7 | **剥离模型抄进正文的 `<recall>` / `<recent>`** | `docs/architecture.md:4932`：`stripWrapperTags` 只剥已知包裹标签，这两个不在名单；线上还没出现过 | `src/core/chat/wrapper-tags.ts` + 测试 | 触发式：真在日志里见到再加，别提前加 |
 | P8 | **EC2 安全组 22 端口收敛来源 IP** | `docs/hosting.md:628`：目前只放行 22/80/443，**22 未限制来源** | 无代码改动 | 需要服务器/控制台权限，得你本人或明确授权后我才能做 |
-| P9 | **文档门牌梳理** | `docs/architecture.md` 里 §13 / §25.4 / §44 等散落着历代门牌名，与 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:152` = `bot-names-2`）的关系要靠人脑记 | 只改文档 | 这轮修红测试的根因就是「代码先行、文档与测试没跟上」，梳理一次能减少下次踩坑 |
+| P9 | **文档门牌梳理** | `docs/architecture.md` 里 §13 / §25.4 / §44 等散落着历代门牌名，与 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:152` = `music-store-1`）的关系要靠人脑记 | 只改文档 | 这轮修红测试的根因就是「代码先行、文档与测试没跟上」，梳理一次能减少下次踩坑 |
 
 ## 2 建议顺序
 
 1. **P1 先验证**（半小时、不改代码）：验证不过就把它从 P1 降级，避免为一颗不亮的灯泡铺线。
 2. **P9 + 本轮已完成项**（便宜、零风险）：文档先对齐，再动代码。
-3. **P2**：可靠性收益确定、改动面可控，做完再谈 P3/P4 这两块大的。
+3. **P3 / P4 两块大的**：P2 已在 `music-store-1` 交付（§98），下一步要么先定图片留存策略（P3），要么先确认 QQ 开放平台的富媒体上行权限（P4）。
 
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'bot-names-2'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:14` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / Node 15 文件），`typecheck`、`typecheck:web`、`privacy:scan` 均通过。
+- 门牌：`GATEWAY_BUILD = 'music-store-1'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:14` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2024 例；Node 16 文件 / 188 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 51。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 
