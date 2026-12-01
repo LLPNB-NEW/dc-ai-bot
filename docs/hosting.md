@@ -591,7 +591,7 @@ docker compose exec bot node -e "fetch('http://127.0.0.1:8787/api/health').then(
 | --- | --- |
 | 实例 | `i-0459e3c0060d93ece`（名字 Discord bot），us-east-2（俄亥俄） |
 | 机型 / 系统 | **m7i-flex.large**（2 vCPU / 8 GiB，不是 t3.micro），Ubuntu 26.04.1 LTS，内核 7.0.0-1014-aws |
-| 内网 IP | `10.0.0.12` |
+| 内网 IP | `<私有网段>`（文档不记录具体地址） |
 | 公网 IP | 弹性 IP **203.0.113.10**（已从动态 IP 换成 EIP，防重启后解析失效） |
 | 域名 | `example.com` → A 记录 → 203.0.113.10，**DNS only（灰云）** |
 | 证书 | Let's Encrypt，`tls-alpn-01` 自动签发，ACME 邮箱 `admin@example.com` |

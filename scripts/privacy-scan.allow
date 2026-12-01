@@ -1,0 +1,30 @@
+# privacy-scan 白名单
+#
+# 每行一种写法：
+#   路径:类别               该文件该类别全部忽略（文档类，抗行号漂移）
+#   路径:行号:类别          只忽略这一行（代码/配置文件，收紧）
+#
+# 铁律：只登记「确认为公开占位符」的条目。若某条其实是真实内网信息，
+#       正确做法是改掉源文件里的值，而不是把它加到这里。
+#       加了白名单后必须重跑 scripts/privacy-scan.sh，确认没有别的命中被顺带掩盖。
+
+# --- docs/hosting.md ---
+# /home/ubuntu 是 Ubuntu 云镜像的默认用户名，不指向任何具体个人。
+docs/hosting.md:HOME_PATH
+
+# --- .internal / .local ---
+# 两者都是保留的私有用途后缀（.local 见 RFC 6761；.internal 由 ICANN 2024 保留），
+# 在代码与文档里作为占位域名使用，并非可解析的真实内网主机名。
+docs/operations.md:241:INTERNAL_HOSTNAME
+src/workers/gateway/engine.ts:141:INTERNAL_HOSTNAME
+test/admin.crud.test.ts:571:INTERNAL_HOSTNAME
+test/admin.crud.test.ts:578:INTERNAL_HOSTNAME
+
+# --- .env.example ---
+# 第 43 行取值为回路地址 127.0.0.1（本地开发默认值，非身份信息）。
+# 第 21 行 DB_PATH=/data/dc-ai-bot.sqlite3 是「容器内」默认路径，与 Dockerfile 的
+# 绑定挂载保持一致，并被 src/node/env.ts:53 的 DEFAULT_DB_PATH 和
+# docs/hosting.md:781 引用；它不含宿主机路径与用户名，不能泛化，改了会与代码脱节。
+# 两处都用行号而非整个文件，保证以后若有真实 token 写进这个示例文件仍会被抓到。
+.env.example:21:ENV_NONPLACEHOLDER
+.env.example:43:ENV_NONPLACEHOLDER
