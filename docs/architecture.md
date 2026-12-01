@@ -6807,3 +6807,95 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 要保住回滚后的收藏，回滚前先从库里导出：`SELECT playlist_id, position, mid, media_mid, name, singers, duration_sec, vip FROM music_playlist_songs ORDER BY playlist_id, position`，再按 `music-playlists.json` 的形状写回。
 - 只想停用：清空 `DISCORD_VOICE_GUILD_ID` 或 `DISCORD_VOICE_CHANNEL_ID` 后重启即可，表留着不占空间；删表要另加迁移，不建议。
 
+
+## 99. 门牌索引与发布清单（文档梳理，不换门牌，2026-12-02）
+
+这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，`GATEWAY_BUILD` 保持 `music-store-1`。
+
+### 99.1 门牌是什么，什么时候换
+
+- 门牌就是 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:152`），一个短字符串。它只干三件事：日志里认出跑的是哪份镜像（`build=`）、镜像 tag 与文档对得上、回滚时说清退回哪一代。
+- 换门牌：任何会改变线上行为的提交——代码、迁移、配置语义、提示词默认值。名字用「主题-序号」，序号从 1 起递增（`music-search-1` → 后面再有同类改动就是 `-2`）。
+- 不换门牌：纯文档、纯测试、注释与格式。`dbb0ec4`（重写 `plan.md`）与本节的提交都没换。理由是门牌是运行时事实：文档改了它，日志不会因此多出一个字，反而让「镜像 tag ↔ 代码」多出一步空跳。
+
+### 99.2 一次发版必须一起动的位置
+
+| 位置 | 改什么 | 漏了会怎样 |
+| --- | --- | --- |
+| `src/workers/gateway/engine.ts:152` | 常量换成新门牌 | 日志与镜像 tag 对不上，回滚找不到对应提交 |
+| `test/gateway.node.test.ts:229` | 断言串同步 | 这个文件不在默认 vitest 配置里（`test/*.node.test.ts` 被排除），只有 `--config vitest.node.config.ts` 会跑它 |
+| `docs/hosting.md:12` | 门牌常量值与常量所在行号 | 部署文档指错代码位置 |
+| `docs/hosting.md:14` | 旧的「现版」改称「上一版」，新门牌写新的一段（含迁移增删与总数） | 版本链断代，看不出这一版改了什么 |
+| `docs/hosting.md:262` | 版本链那行的「现版标记是」换新 | 同上看不出代际顺序 |
+| `docs/operations.md` 版本链 | 前缀门牌换新（迁移号与总数一起核） | 回滚说明指向错误的一代 |
+| `docs/architecture.md` | 新增 `## N. 标题（门牌，日期）` | §99.3 的索引缺一环 |
+| `docs/plan.md` §3 | 门牌行与测试/迁移计数 | 计划表与代码脱节 |
+
+这些地方都引用常量、不复制门牌，所以发版时不用逐个改：`src/node/gateway.ts:13`（import）、`:123`（`[gateway] node host started build=`）、`:143`（stopped）、`src/node/main.ts:36`（import）、`:544`（`[node] listening on :`）、`src/workers/gateway/durable-object.ts:14` 与 `:23`（re-export）、`engine.ts:373`（alarm 日志）与 `:604`（dispatch 日志）。
+
+### 99.3 门牌 → 架构节
+
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 28 条，按节号排：
+
+| 节 | 门牌 | 日期 | 主题 |
+| --- | --- | --- | --- |
+| §70 | `timeout-config-1` | 2026-11-09 | 超时全部搬进后台，外加第三种 TTS 方言 |
+| §71 | `voice-hint-preset-1` | 2026-11-09 | 上下文工具模式下补上【语音】段 |
+| §72 | `prompt-trim-1` | 2026-11-09 | 酒馆控制宏 {{trim}} |
+| §73 | `voice-quotes-1` | 2026-11-09 | 语音只念台词 |
+| §74 | `gemini-tags-1` | 2026-11-09 | Gemini 只认英文标签 |
+| §75 | `memory-stamp-1` | 2026-11-09 | 记忆段头改写成「年月日时分」（节头缺门牌，见 §99.5） |
+| §77 | `worldbook-st-1` | 2026-11-11 | 世界书对齐酒馆五档 |
+| §78 | `worldbook-crud-1` | 2026-11-11 | 世界书后台新建与删除 |
+| §79 | `worldbook-multi-1` | 2026-11-11 | 世界书一层多本 |
+| §80 | `worldbook-rename-1` | 2026-11-11 | 世界书重命名 |
+| §81 | `key-toggle-1` | 2026-11-11 | 后台手动启用/停用 Key |
+| §82 | `image-settings-1` | 2026-11-11 | 生图模型与三层自定义 |
+| §83 | `qq-bridge-1` | 2026-11-16 | QQ 群聊与单聊接入、共享记忆 |
+| §84 | `platform-anchor-1` | 2026-11-16 | 平台锚点：模型分得清 QQ 还是 Discord |
+| §85 | `summary-platform-1` | 2026-11-16 | 摘要平台标记：长期记忆也分得清两边 |
+| §86 | `summary-model-1` | 2026-11-16 | 摘要模型可自定义，失败不换模型 |
+| §87 | `qq-group-history-1` | 2026-11-16 | QQ 群未 @ 的消息也进历史 |
+| §88 | `voice-quote-only-1` | 2026-11-18 | 语音引号开关：只念台词还是整段照念 |
+| §89 | `elevenlabs-audio-1` | 2026-11-19 | ElevenLabs 音频：第四种 TTS 方言 |
+| §90 | `tts-models-2` | 2026-11-20 | TTS/音乐/音效/变声四个模型都可配 |
+| §91 | `executor-control-1` | 2026-11-20 | 后台控制 AI Studio 执行器刷新 |
+| §92 | `reply-full-1` | 2026-11-20 | 当前轮回复引用放全文 |
+| §93 | `memory-unlimited-1` | 2026-11-21 | 记忆注入不限量 |
+| §94 | `commands-prune-1` | 2026-11-22 | 删除 Discord /persona 与 /summary |
+| §95 | `commands-prune-2` | 2026-11-22 | 删除 Discord /reset |
+| §96 | `music-search-1` | 2026-12-01 | Discord 语音房点歌 |
+| §97 | `achievement-4` | 2026-11-25 | 成就、雪花与身份组商店 |
+| §98 | `music-store-1` | 2026-12-02 | 收藏歌单落库 |
+
+节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
+
+### 99.4 没有独立节的门牌
+
+下面 16 个门牌没有自己的架构节，只散在 `docs/hosting.md:14` 的历代叙述、`:262` 的版本链，以及 §96.8 / §97.8 这类回滚链里：`bot-names-1`、`bot-names-2`、`summary-unlimited-1`、`music-queue-1`、`achievement-1`、`achievement-2`、`achievement-3`、`music-natural-1` 到 `music-natural-7`、`voice-music-2`、`voice-music-1`。
+
+- 前 15 个还能在文档里查到内容，回滚时够用。
+- `voice-music-1` 是个反例：`docs/`、`src/`、`test/` 全仓 0 命中，只作为镜像 tag 与备份文件名存在。真退到那一代，没人说得清它跟上一代差在哪。这也是本节存在的理由——**发版时顺手记一句，成本接近于零；事后补一句，只能靠猜。**
+
+### 99.5 已知漂移
+
+- §76 缺号：本文件 `## N.` 节头共 98 个（含本节），编号 1–99 里跳过 76（§75 之后直接 §77，约在 `docs/architecture.md:5534`）。保持现状：重排编号会让所有历史引用（文档、提交信息、回滚记录）集体失效。
+- §75 节头没有门牌，它的门牌 `memory-stamp-1` 只出现在 75.2 正文（`docs/architecture.md:5517`）。
+- 行号天生会漂：§75.2 与 `docs/operations.md` 的多处历史段仍写 `src/workers/gateway/engine.ts:133`（常量当时在这行，现在是 `:152`）。所以 §99.2 的位置表里凡是讲「常量在哪」，都以本节写下的那行为准，改了常量要顺手改这里。
+- 具体内容不在这里复述：历代门牌改了什么，`docs/hosting.md:14` 是唯一叙述源。本节只做索引，避免第二份真相。
+
+### 99.6 自查
+
+```bash
+# 1. 常量本身
+grep -n "GATEWAY_BUILD" src/workers/gateway/engine.ts
+# 2. 断言串是否同步（默认配置不跑这个文件，必须单独指配置）
+npx vitest run --config vitest.node.config.ts test/gateway.node.test.ts
+# 3. 文档里还有没有旧门牌（把 <旧门牌> 换成刚换掉的那个）
+grep -rn "<旧门牌>" docs/ README.md
+# 4. 新的节头是不是「（门牌，日期）」形状
+grep -n '^## ' docs/architecture.md | tail -5
+```
+
+- 第 2 条绿 = `[gateway] ... build=` 这类日志行没被改坏；第 3 条 0 命中 = 发版没漏文档；第 4 条 = 新节头带门牌。
+- 纯文档提交不触发门牌，但收工检查照旧：`npm run typecheck && npm run test:all`（动了 `web/` 再加 `npm run typecheck:web`，推送前 `npm run privacy:scan`）。

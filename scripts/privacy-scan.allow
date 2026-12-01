@@ -15,7 +15,8 @@ docs/hosting.md:HOME_PATH
 # --- .internal / .local ---
 # 两者都是保留的私有用途后缀（.local 见 RFC 6761；.internal 由 ICANN 2024 保留），
 # 在代码与文档里作为占位域名使用，并非可解析的真实内网主机名。
-docs/operations.md:241:INTERNAL_HOSTNAME
+# 行号随这次编辑从 241 漂到 245；以后改这一页若再挪动，按新行号更新（别改成整页豁免）。
+docs/operations.md:245:INTERNAL_HOSTNAME
 src/workers/gateway/engine.ts:141:INTERNAL_HOSTNAME
 test/admin.crud.test.ts:571:INTERNAL_HOSTNAME
 test/admin.crud.test.ts:578:INTERNAL_HOSTNAME
