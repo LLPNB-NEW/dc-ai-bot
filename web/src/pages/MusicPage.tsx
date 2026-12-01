@@ -5,6 +5,7 @@ import {
   deleteMusicPlaylist,
   describeMusicError,
   fetchMusicStatus,
+  musicClearQueue,
   musicDisableGuild,
   musicEnableGuild,
   musicJoin,
@@ -462,6 +463,14 @@ export default function MusicPage() {
                       onClick={() => void act(() => musicSkip(selected.id))}
                     >
                       跳过
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={disabled}
+                      onClick={() => void act(() => musicClearQueue(selected.id))}
+                    >
+                      清空队列
                     </button>
                     <button
                       type="button"

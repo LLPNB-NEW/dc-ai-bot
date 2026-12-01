@@ -10,6 +10,7 @@ export type MusicActionKind =
   | 'playlist'
   | 'skip'
   | 'stop'
+  | 'clear'
   | 'queue'
   | 'now'
   | 'join'
@@ -40,6 +41,8 @@ export interface MusicAction {
   repeat?: MusicRepeatMode;
   /** play / playlist：true = 插到当前歌之后，下一首播放；不打断正在播放的歌。 */
   priority?: boolean;
+  /** play / playlist：true = 先清空这间的待播队列再放，正在播的这首不打断。 */
+  replace?: boolean;
 }
 
 export interface MusicOutcome {
@@ -138,6 +141,8 @@ export interface MusicPort {
   leave(guildId: string): Promise<MusicOutcome>;
   skip(guildId: string): Promise<MusicOutcome>;
   stop(guildId: string): Promise<MusicOutcome>;
+  /** 只清空待播队列：正在播的这首、语音连接与播放模式都不动。 */
+  clearQueue(guildId: string): Promise<MusicOutcome>;
   /** priority=true 时插到当前歌之后，下一首播放。 */
   play(guildId: string, query: string, priority?: boolean): Promise<MusicOutcome>;
   /** priority=true 时整份歌单插到当前歌之后。 */

@@ -1303,6 +1303,7 @@ describe('admin route table', () => {
       'POST /api/music/skip',
       'POST /api/music/mode',
       'POST /api/music/stop',
+      'POST /api/music/clear',
       'POST /api/music/play',
       'POST /api/music/playlist',
       'POST /api/music/playlists',

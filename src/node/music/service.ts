@@ -355,14 +355,26 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
       switch (action.action) {
         case 'play':
           // 模型有时把歌单链接塞进 play 的 playlist 字段；有 playlist 就按歌单处理，不再当歌名搜。
-          if (action.playlist !== undefined) return withMode(await room.playPlaylist(action.playlist, action.priority === true));
-          return withMode(await room.play(action.query ?? '', action.priority === true));
+          if (action.playlist !== undefined) {
+            return withMode(
+              await room.playPlaylist(action.playlist, action.priority === true, action.replace === true),
+            );
+          }
+          return withMode(await room.play(action.query ?? '', action.priority === true, action.replace === true));
         case 'playlist':
-          return withMode(await room.playPlaylist(action.playlist ?? action.query ?? '', action.priority === true));
+          return withMode(
+            await room.playPlaylist(
+              action.playlist ?? action.query ?? '',
+              action.priority === true,
+              action.replace === true,
+            ),
+          );
         case 'skip':
           return withMode(await room.skip());
         case 'stop':
           return withMode(await room.stop());
+        case 'clear':
+          return withMode(await room.clearQueue());
         case 'queue':
           return withMode(await room.queueStatus());
         case 'now':
@@ -467,6 +479,11 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
     async stop(guildId: string): Promise<MusicOutcome> {
       const room = roomOf(guildId);
       return room === null ? fail(MISSING_ROOM) : room.stop();
+    },
+
+    async clearQueue(guildId: string): Promise<MusicOutcome> {
+      const room = roomOf(guildId);
+      return room === null ? fail(MISSING_ROOM) : room.clearQueue();
     },
 
     async play(guildId: string, query: string, priority?: boolean): Promise<MusicOutcome> {

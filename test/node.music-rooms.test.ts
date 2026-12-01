@@ -163,4 +163,17 @@ describe('多服务器语音房', () => {
     expect(music.available('g-1')).toBe(false);
     expect((await music.status()).configured).toBe(false);
   });
+
+  it('clear 只清待播队列：空队列时话说清楚，没启用的服务器照旧拒绝', async () => {
+    const paths = await tempPaths();
+    const music = await makeService(paths, { guildId: 'g-1', channelId: 'c-1' });
+
+    expect(await music.execute('g-1', { action: 'clear' })).toEqual({
+      ok: true,
+      message: '待播队列本来就是空的。',
+    });
+    expect(await music.clearQueue('g-1')).toEqual({ ok: true, message: '待播队列本来就是空的。' });
+    expect(await music.clearQueue('g-2')).toEqual({ ok: false, message: '这个服务器没有启用语音房音乐。' });
+    await music.shutdown();
+  });
 });

@@ -4727,6 +4727,11 @@ export function musicStop(guildId: string): Promise<MusicOutcome> {
   return musicOutcome('/api/music/stop', { guildId });
 }
 
+/** 只清待播队列：当前这首继续放，语音连接不动。 */
+export function musicClearQueue(guildId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/clear', { guildId });
+}
+
 export function musicPlay(guildId: string, query: string, priority = false): Promise<MusicOutcome> {
   return musicOutcome('/api/music/play', priority ? { guildId, query, priority: true } : { guildId, query });
 }

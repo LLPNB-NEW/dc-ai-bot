@@ -1760,6 +1760,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
                 ' shuffle=' + (musicAction.shuffle === undefined ? '-' : String(musicAction.shuffle)) +
                 ' repeat=' + (musicAction.repeat ?? '-') +
                 ' priority=' + (musicAction.priority === undefined ? '-' : String(musicAction.priority)) +
+                ' replace=' + (musicAction.replace === undefined ? '-' : String(musicAction.replace)) +
                 ' query=' + (musicAction.query === undefined ? '-' : musicAction.query.slice(0, 120)) +
                 ' playlist=' + (musicAction.playlist === undefined ? '-' : musicAction.playlist.slice(0, 120)) +
                 ' ok=' + String(musicOutcome.ok);

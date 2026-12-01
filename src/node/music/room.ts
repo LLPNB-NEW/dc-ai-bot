@@ -71,9 +71,13 @@ export interface MusicRoom {
   join(channelId?: string): Promise<MusicOutcome>;
   leave(): Promise<MusicOutcome>;
   stop(): Promise<MusicOutcome>;
+  /** 只清空待播队列：正在播的这首、语音连接与播放模式都不动。 */
+  clearQueue(): Promise<MusicOutcome>;
   skip(): Promise<MusicOutcome>;
-  play(query: string, priority?: boolean): Promise<MusicOutcome>;
-  playPlaylist(ref: string, priority?: boolean): Promise<MusicOutcome>;
+  /** replace=true 时先清空待播队列再放，正在播的这首不打断。 */
+  play(query: string, priority?: boolean, replace?: boolean): Promise<MusicOutcome>;
+  /** replace=true 时先清空待播队列再放；歌单解析失败时不动原队列。 */
+  playPlaylist(ref: string, priority?: boolean, replace?: boolean): Promise<MusicOutcome>;
   queueStatus(): Promise<MusicOutcome>;
   now(): MusicOutcome;
   setMode(shuffle?: boolean, repeat?: MusicRepeatMode): Promise<MusicOutcome>;
@@ -202,6 +206,13 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
 
   function modeLine(): string {
     return (shuffle ? '随机播放' : '顺序播放') + '，' + repeatLabel(repeat);
+  }
+
+  /** replace 的收尾：清空待播队列，返回给用户看的前缀；当前曲目与连接都不动。 */
+  function clearForReplace(): string {
+    const count = queue.length;
+    queue = [];
+    return count === 0 ? '' : '已清空待播队列（' + String(count) + ' 首）；';
   }
 
   async function persistMode(): Promise<string> {
@@ -478,12 +489,24 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
     return ok('已停止播放并退出语音频道。');
   }
 
-  async function play(query: string, priority = false): Promise<MusicOutcome> {
+  async function clearQueue(): Promise<MusicOutcome> {
+    const count = queue.length;
+    queue = [];
+    if (count === 0) {
+      return current === null ? ok('待播队列本来就是空的。') : ok('待播队列本来就是空的，当前这首继续放。');
+    }
+    const tail = current === null ? '，接下来点歌会从空队列排起。' : '，当前这首继续放完。';
+    return ok('已清空待播队列（' + String(count) + ' 首）' + tail);
+  }
+
+  async function play(query: string, priority = false, replace = false): Promise<MusicOutcome> {
     const keyword = query.trim();
     if (keyword === '') return fail('想听什么？给我一个歌名吧。');
     try {
+      // 先解析再清空：歌名搜不到时，原来的待播队列不会被清掉。
       const playable = await options.qq.find(keyword);
       if (connection === null) await ensureConnection();
+      const replaced = replace ? clearForReplace() : '';
       const idleBefore = current === null && queue.length === 0;
       const hadCurrent = current !== null;
       if (idleBefore) history = [];
@@ -497,16 +520,16 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
         current.mid === playable.song.mid &&
         (idleBefore || priority)
       ) {
-        return ok('正在播放：' + songLine(playable.song));
+        return ok(replaced + '正在播放：' + songLine(playable.song));
       }
-      if (priority) return ok('已插队，下一首播放：' + songLine(playable.song));
-      return ok('已加入队列：' + songLine(playable.song) + '（第 ' + String(queue.length) + ' 首待播）');
+      if (priority) return ok(replaced + '已插队，下一首播放：' + songLine(playable.song));
+      return ok(replaced + '已加入队列：' + songLine(playable.song) + '（第 ' + String(queue.length) + ' 首待播）');
     } catch (error) {
       return fail(errorMessage(error));
     }
   }
 
-  async function playPlaylist(ref: string, priority = false): Promise<MusicOutcome> {
+  async function playPlaylist(ref: string, priority = false, replace = false): Promise<MusicOutcome> {
     const key = ref.trim();
     if (key === '') return fail('要放哪个歌单？给我 QQ 歌单链接或收藏歌单名字。');
     try {
@@ -523,6 +546,8 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       }
       if (songs.length === 0) return fail('这个歌单里没有歌。');
       if (connection === null) await ensureConnection();
+      // 跑到这里说明歌单已经取到了；清空放在解析之后，取不到时原队列不动。
+      const replaced = replace ? clearForReplace() : '';
       const idleBefore = current === null && queue.length === 0;
       const hadCurrent = current !== null;
       if (idleBefore) history = [];
@@ -535,6 +560,7 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       if (current === null) await playNext();
       const playingNow = !hadCurrent && current !== null && (idleBefore || priority);
       return ok(
+        replaced +
         (playingNow ? '正在播放歌单「' : priority ? '已插队歌单「' : '已加入歌单「') +
           name +
           '」的 ' +
@@ -665,6 +691,7 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
     join,
     leave,
     stop,
+    clearQueue,
     skip: skipPlayback,
     play,
     playPlaylist,

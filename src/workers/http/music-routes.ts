@@ -158,6 +158,13 @@ export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): vo
     return outcome(c, await music.stop(parsed.guildId));
   });
 
+  app.post('/api/music/clear', async (c) => {
+    if (music === undefined) return unavailable(c);
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    return outcome(c, await music.clearQueue(parsed.guildId));
+  });
+
   app.post('/api/music/play', async (c) => {
     if (music === undefined) return unavailable(c);
     const parsed = await readGuildBody(c);

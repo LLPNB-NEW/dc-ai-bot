@@ -256,6 +256,7 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
       'priority',
       'query',
       'repeat',
+      'replace',
       'shuffle',
     ]);
     expect((params.properties.action as { enum: string[] }).enum).toEqual([
@@ -263,6 +264,7 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
       'playlist',
       'skip',
       'stop',
+      'clear',
       'queue',
       'now',
       'join',
@@ -323,6 +325,20 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
     ).toEqual({ action: 'playlist', playlist: '123', priority: false });
     expect(
       musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', priority: 'yes' }))]),
+    ).toEqual({ action: 'play', query: '晴天' });
+  });
+
+  it('解析 clear 与 replace：清空动作单独成立，replace 只随 play / playlist 走', () => {
+    expect(musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'clear' }))])).toEqual({
+      action: 'clear',
+    });
+    expect(
+      musicActionOf([
+        call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'playlist', playlist: '各种语言大杂烩', replace: true })),
+      ]),
+    ).toEqual({ action: 'playlist', playlist: '各种语言大杂烩', replace: true });
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', replace: 'yes' }))]),
     ).toEqual({ action: 'play', query: '晴天' });
   });
 });

@@ -286,8 +286,9 @@ export function musicToolDefinition(description: string): ChatTool {
         properties: {
           action: {
             type: 'string',
-            enum: ['play', 'playlist', 'skip', 'stop', 'queue', 'now', 'join', 'leave', 'mode'],
-            description: '要执行的音乐操作',
+            enum: ['play', 'playlist', 'skip', 'stop', 'clear', 'queue', 'now', 'join', 'leave', 'mode'],
+            description:
+              '要执行的音乐操作；clear = 只清空待播队列，正在播的这首继续，语音连接不动（stop 才会连频道一起退）',
           },
           query: { type: 'string', description: 'play 时的歌名，可以带歌手；playlist 时可填歌单链接' },
           playlist: { type: 'string', description: 'playlist 时的 QQ 歌单链接/ID，或收藏歌单名字' },
@@ -302,6 +303,11 @@ export function musicToolDefinition(description: string): ChatTool {
             type: 'boolean',
             description: 'play / playlist 时是否插队到下一首；用户说“插队”“优先放”时用 true',
           },
+          replace: {
+            type: 'boolean',
+            description:
+              'play / playlist 时是否先清空待播队列再放；用户说“清空队列再放这个歌单”“换成这个”时用 true，当前播放的这首不打断',
+          },
         },
         required: ['action'],
       },
@@ -314,6 +320,7 @@ const MUSIC_ACTIONS: readonly MusicActionKind[] = [
   'playlist',
   'skip',
   'stop',
+  'clear',
   'queue',
   'now',
   'join',
@@ -361,6 +368,7 @@ export function musicActionOf(calls: readonly ChatToolCall[]): MusicAction | nul
   const shuffle = readBooleanField(record, 'shuffle');
   const repeat = readRepeatField(record);
   const priority = readBooleanField(record, 'priority');
+  const replace = readBooleanField(record, 'replace');
   const result: MusicAction = { action };
   if (query !== '') result.query = query;
   if (playlist !== '') result.playlist = playlist;
@@ -368,6 +376,7 @@ export function musicActionOf(calls: readonly ChatToolCall[]): MusicAction | nul
   if (shuffle !== undefined) result.shuffle = shuffle;
   if (repeat !== undefined) result.repeat = repeat;
   if (priority !== undefined) result.priority = priority;
+  if (replace !== undefined) result.replace = replace;
   return result;
 }
 

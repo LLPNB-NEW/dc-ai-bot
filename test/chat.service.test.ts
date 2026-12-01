@@ -196,6 +196,7 @@ function musicPort(overrides: Partial<MusicPort> = {}): MusicPort {
     leave: async () => ({ ok: true, message: '已退出语音频道。' }),
     skip: async () => ({ ok: true, message: '已切歌。' }),
     stop: async () => ({ ok: true, message: '已停止播放。' }),
+    clearQueue: async () => ({ ok: true, message: '已清空待播队列。' }),
     play: async () => ({ ok: true, message: '正在播放。' }),
     playPlaylist: async () => ({ ok: true, message: '已加入歌单。' }),
     setMode: async () => ({ ok: true, message: '已切换播放模式。' }),

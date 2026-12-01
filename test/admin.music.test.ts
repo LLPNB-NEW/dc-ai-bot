@@ -69,6 +69,10 @@ function fakeMusic(calls: string[], overrides: Partial<MusicPort> = {}): MusicPo
       calls.push('stop:' + guildId);
       return outcome('已停止');
     },
+    clearQueue: async (guildId) => {
+      calls.push('clear:' + guildId);
+      return outcome('已清空待播队列');
+    },
     setMode: async (guildId, shuffle, repeat) => {
       calls.push('mode:' + guildId + ':' + String(shuffle) + ':' + String(repeat));
       return outcome('已切换');
