@@ -2072,24 +2072,25 @@ docker compose exec bot node -e "fetch('http://127.0.0.1:8787/api/health').then(
 ### 30.1 怎么点
 
 1. 打开后台 → 「备份」页 → 点「立即备份」。
-2. 页面立刻进入「正在备份」（按钮先变「提交中…」，随后 `phase=running`）。**这一步只写了请求文件**，宿主那边还没动；最迟 1 分钟 `dc-ai-bot-backup-request.timer` 才轮到它。
+2. 页面立刻进入「正在备份」（按钮先变「提交中…」，随后 `phase=running`）。**这一步只写了请求文件**，宿主那边还没动；最迟 1 分钟宿主的轮询才轮到它（现役是用户 cron 每分钟一次，见 `docs/hosting.md` §14.0；EC2 时代是 `dc-ai-bot-backup-request.timer`）。
 3. 等结果，不要连点：已经有一份没处理的请求在，再点会被 `409 BACKUP_BUSY` 挡掉；正在跑的时候再点，是排一份**新的**请求，跑完这一轮之后还会再跑一轮（不是排队，是又按了一次）。
-4. 页面刷新不会打断它：进度和结果都在宿主磁盘上（`/opt/dc-ai-bot/data/backup-status.json`），关掉页面这一轮照样跑完。
+4. 页面刷新不会打断它：进度和结果都在宿主磁盘上（部署目录下的 `data/backup-status.json`，容器内 `/data`），关掉页面这一轮照样跑完。
 
 ### 30.2 结果怎么看
 
 | 页面显示 | 状态文件 | 含义 |
 | --- | --- | --- |
 | 正在备份 / `running` | `{"phase":"running","id":"…","source":"manual","startedAt":"…"}` | 宿主已经开跑，还没结束 |
-| 上次成功 / `done` | `{"phase":"done",…,"file":"dc-ai-bot-20261028T130737Z.tar.gz","bytes":247873,"keptRemote":3,"remote":"gdrive:dc-ai-bot-backup"}` | 这一份归档已经在本地 `/var/backups/dc-ai-bot` 与 `gdrive:dc-ai-bot-backup` 上了 |
+| 上次成功 / `done` | `{"phase":"done",…,"file":"dc-ai-bot-20261028T130737Z.tar.gz","bytes":247873,"keptRemote":3,"remote":"gdrive:dc-ai-bot-backup"}` | 这一份归档已经在本地备份目录与 `gdrive:dc-ai-bot-backup` 上了 |
 | 上次失败 / `failed` | `{"phase":"failed",…,"error":"上传失败，本地文件保留：…"}` | `error` 就是原因，与 journal 里那一行同一句话 |
 
 命令行对口径（不确定页面上的结果是不是自己点的那一次时用）：
 
 ```bash
-cat /opt/dc-ai-bot/data/backup-status.json          # 当前阶段与结果
-ls -lt /var/backups/dc-ai-bot | head -3             # 本地最新几份归档
-systemctl list-timers dc-ai-bot-backup-request.timer --no-pager   # 下一次轮询在几秒后
+cd <部署目录>                                        # compose 项目所在目录，见 docs/hosting.md §14.0
+cat data/backup-status.json                          # 当前阶段与结果
+ls -lt <本地备份目录> | head -3                       # 本地最新几份归档
+crontab -l | grep dc-ai-bot-backup                    # 每分钟的轮询在不在（EC2 时代是 systemctl list-timers）
 ```
 
 `status.id` 与页面点下去时拿到的 `request.id` 一致，就说明这一份结果对应自己那一次点击；`source` 是 `daily` 的那条是每日定时跑的，不是手动。
@@ -2098,8 +2099,8 @@ systemctl list-timers dc-ai-bot-backup-request.timer --no-pager   # 下一次轮
 
 | 症状 | 先看 |
 | --- | --- |
-| 点了按钮，1 分钟过去还是 `running`（或页面没变化） | ① `systemctl is-active dc-ai-bot-backup-request.timer` 是不是 `active`（不是就 `sudo systemctl enable --now dc-ai-bot-backup-request.timer`，装单元见 `docs/hosting.md` §17.2）；② `cat /opt/dc-ai-bot/data/backup-request.json` 还在不在（不在且 `status` 没动 = 脚本被启动却提前挂了，看 ③）；③ `sudo journalctl -u dc-ai-bot-backup-request.service -n 30 --no-pager` |
-| 状态文件一直是上一轮的结果，新的这份没出现 | 请求文件可能没落盘：`ls -l /opt/dc-ai-bot/data/backup-request.json`；容器与宿主看的是同一份（`./data:/data`），宿主上看不到就是后台那一步失败（接口 `501 BACKUP_UNAVAILABLE` 是另一回事，见下） |
+| 点了按钮，1 分钟过去还是 `running`（或页面没变化） | ① 宿主的轮询在不在：现役 `crontab -l | grep dc-ai-bot-backup`（EC2 时代是 `systemctl is-active dc-ai-bot-backup-request.timer`，装单元见 `docs/hosting.md` §17.2）；② 部署目录下的 `data/backup-request.json` 还在不在（不在且 `status` 没动 = 脚本被启动却提前挂了，看 ③）；③ 日志：现役是部署目录下的 `backup.cron.log`，EC2 时代是 `sudo journalctl -u dc-ai-bot-backup-request.service -n 30 --no-pager` |
+| 状态文件一直是上一轮的结果，新的这份没出现 | 请求文件可能没落盘：`ls -l data/backup-request.json`（部署目录下）；容器与宿主看的是同一份（`./data:/data`），宿主上看不到就是后台那一步失败（接口 `501 BACKUP_UNAVAILABLE` 是另一回事，见下） |
 | 页面提示 `BACKUP_UNAVAILABLE` | 这个构建没接文件系统（Cloudflare Workers 部署），按钮那条路本来就不通；要在自己机器上才有 |
 | 页面提示 `BACKUP_BUSY` | 上一份请求还没被宿主消费（最多等 1 分钟），或正赶上一轮备份在跑 |
 | `failed` 且 `error` 是「上一轮备份还在跑本轮跳过」以外的东西 | 按 `docs/hosting.md` §17.5 排错表逐行走：快照失败看源库、上传失败看 `rclone` 与 `/root/.config/rclone/rclone.conf`、远端删除失败看 rclone 的 `lsjson` 输出 |
@@ -2458,7 +2459,7 @@ systemctl list-timers dc-ai-bot-backup-request.timer --no-pager   # 下一次轮
 ## 48. draw-image-4 的判据：画图那一轮图与正文都发出去了
 
 1. **先看门牌**：容器启动回执应有 `build=draw-image-4`（`[gateway] node host started build=draw-image-4`、`[node] listening on :8787 … build=draw-image-4`）；不是这个值说明包没换。
-2. **预设里有画图那段**：`sudo sqlite3 /opt/dc-ai-bot/data/dc-ai-bot.sqlite3 "select position,name,enabled from prompt_segments where scope='channel' and scope_id='123456789012345678' and content like '%draw_image%'"` 应返回位置 37 的「画图」段且 `enabled=1`；没有这行就完全不会下发工具。
+2. **预设里有画图那段**：`sudo sqlite3 data/dc-ai-bot.sqlite3 "select position,name,enabled from prompt_segments where scope='channel' and scope_id='123456789012345678' and content like '%draw_image%'"` 应返回位置 37 的「画图」段且 `enabled=1`；没有这行就完全不会下发工具。
 3. **请求里带了这条工具**：bot 那一轮的中继日志里，`工具定义按上游协议下发 … names=` 应含 `draw_image`（客户端没声明就该没有——这是门控，不是默认能力）。
 4. **模型真的调了**：同一轮出现 `响应形状 … calls=draw_image(<参数长度>)`；只回文本没调工具，是模型判断这轮不该画，别当成故障。
 5. **生图那行**：bot 日志 `图片回复 model=<实际模型> key=<Key 名或 custom> prompt=<字数> bytes=<字节> ms=<毫秒>`；没有后台生图配置时 `model=` 是 `gemini-nano-banana-2.1`，`key=` 是当前聊天 Key；配了自定义生图 Key 时 `key=custom`。baseUrl 必须真的有 `/images/generations`（线上 `pgl` / `pg` 才有，`ds` 一定 404）。
@@ -2472,7 +2473,7 @@ systemctl list-timers dc-ai-bot-backup-request.timer --no-pager   # 下一次轮
 ## 49. timeout-config-1 的判据：后台改的超时真的生效，Gemini 语音真的出 WAV
 
 1. **先看门牌**：容器启动回执应是 `[gateway] node host started build=timeout-config-1` 与 `[node] listening on :8787 … build=timeout-config-1`；还是 `draw-image-4` 说明镜像没换。
-2. **迁移到位**：这一版多出 `0033_timeout_settings.sql`，日志 `迁移检查完成 applied=1 skipped=32` 只在第一次出现；`sudo sqlite3 /opt/dc-ai-bot/data/dc-ai-bot.sqlite3 "select name, value from timeout_settings"` 空表 = 还没在后台改过任何一项。
+2. **迁移到位**：这一版多出 `0033_timeout_settings.sql`，日志 `迁移检查完成 applied=1 skipped=32` 只在第一次出现；`sudo sqlite3 data/dc-ai-bot.sqlite3 "select name, value from timeout_settings"` 空表 = 还没在后台改过任何一项。
 3. **页面读得到**：后台「超时」页打开就是九行 + 一张「全局倍率」卡片；此时每行都显示「（默认）」、`overridden=false`、生效值等于默认值，倍率 1。
 4. **保存立刻生效**：把「中继报错查询」改成 2000 保存 → 页面回显生效 2 秒、该行变成「已被后台覆盖」；`select * from timeout_settings` 里应只有 `pgErrors` 一行（改回默认这一行会消失）。再把倍率改成 2 → 每一行的生效值翻倍，而库里的值不变（倍率存在同一个键 `multiplier` 下）。
 5. **真的按新值计时**：把「语音合成」改成 5000 保存，再让机器人发一条长语音——bot 日志应是 TTS 超时失败，而不是照旧等 30 秒；把它改回 30000 或「恢复默认」，下一条语音恢复正常。

@@ -1029,20 +1029,20 @@ ls -lt /var/backups/dc-ai-bot | head -5
 后台「备份」页上的按钮，链路长这样（容器里没有 systemd、也没有 rclone，真正干活的是宿主）：
 
 ```text
-按钮 → POST /api/backup/run → /opt/dc-ai-bot/data/backup-request.json
-     → dc-ai-bot-backup-request.timer（每分钟）→ backup-to-drive.sh --if-requested
-     → /opt/dc-ai-bot/data/backup-status.json → GET /api/backup → 页面显示结果
+按钮 → POST /api/backup/run → data/backup-request.json（部署目录下，容器内 /data）
+     → 每分钟的宿主轮询（现役是用户 cron，见 §14.0；EC2 时代是 dc-ai-bot-backup-request.timer）
+     → backup-to-drive.sh --if-requested → data/backup-status.json → GET /api/backup → 页面显示结果
 ```
 
-- 宿主与容器看到的是**同一对文件**：`docker-compose.yml` 里 bot 挂的是 `./data:/data`，所以宿主的 `/opt/dc-ai-bot/data/backup-request.json` 就是容器内的 `/data/backup-request.json`，状态文件同理。
-- 点下去**不是立刻开跑**：timer 是 `OnUnitActiveSec=60s`，最迟 1 分钟才轮到这一份请求；页面上先显示「正在备份」（`phase=running`），跑完变「上次成功」（带文件名、字节数、云端保留份数）或「上次失败」（带一行原因）。
+- 宿主与容器看到的是**同一对文件**：`docker-compose.yml` 里 bot 挂的是 `./data:/data`，所以部署目录下的 `data/backup-request.json` 就是容器内的 `/data/backup-request.json`，状态文件同理。
+- 点下去**不是立刻开跑**：轮询每分钟一次（EC2 时代是 systemd timer 的 `OnUnitActiveSec=60s`），最迟 1 分钟才轮到这一份请求；页面上先显示「正在备份」（`phase=running`），跑完变「上次成功」（带文件名、字节数、云端保留份数）或「上次失败」（带一行原因）。
 - 跑的是与每日定时**同一份脚本、同一把锁**（`/var/lock/dc-ai-bot-backup.lock`）：正赶上 UTC 20:00 那轮在跑，按钮这轮就记一行「上一轮备份还在跑」跳过——不排队、不并发两个 rclone，请求文件留到下一分钟再看。
 - 打包、上传、校验、保留策略与 §17.3 完全一样：归档落在 `/var/backups/dc-ai-bot`，云端仍是 `gdrive:dc-ai-bot-backup`，远端保留 30 份（`KEEP_REMOTE`）。
 - 已经有一份没处理的请求时再点：`POST /api/backup/run` 回 `409 BACKUP_BUSY`，页面提示等这一轮跑完，不会排第二份。
 
 ### 17.7 状态文件与请求文件契约
 
-两个 JSON 都在 `/opt/dc-ai-bot/data`（容器内 `/data`）：后台只写请求文件，`backup-to-drive.sh` 只写状态文件。
+两个 JSON 都在部署目录下的 `data/`（容器内 `/data`）：后台只写请求文件，`backup-to-drive.sh` 只写状态文件。
 
 请求文件 `backup-request.json`（后台写）：
 

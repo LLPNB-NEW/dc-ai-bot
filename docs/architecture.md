@@ -2703,7 +2703,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 
 ### 36.1 契约与文件
 
-两个文件都落在宿主 `/opt/dc-ai-bot/data`（容器内 `/data`，即 `docker-compose.yml` 里 bot 的 `./data:/data` 挂载）。后台只写请求文件，脚本只写状态文件，没有共享内存、没有回调、没有队列。
+两个文件都落在部署目录下的 `data/`（容器内 `/data`，即 `docker-compose.yml` 里 bot 的 `./data:/data` 挂载）。后台只写请求文件，脚本只写状态文件，没有共享内存、没有回调、没有队列。
 
 | 文件 | 谁写 | 谁读 | 语义 |
 | --- | --- | --- | --- |
@@ -2748,21 +2748,21 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 ### 36.3 触发链路与延迟
 
 ```text
-[页面按钮] --POST /api/backup/run--> /opt/dc-ai-bot/data/backup-request.json
+[页面按钮] --POST /api/backup/run--> data/backup-request.json（容器内 /data）
                                           |
-              dc-ai-bot-backup-request.timer（OnUnitActiveSec=60s）
+      宿主每分钟的轮询（现役：用户 cron；EC2 时代：dc-ai-bot-backup-request.timer）
                                           v
-      dc-ai-bot-backup-request.service → backup-to-drive.sh --if-requested
+      backup-to-drive.sh --if-requested（EC2 时代外面还包一层 .service）
                                           |
-                    /opt/dc-ai-bot/data/backup-status.json（running → done/failed）
+                    data/backup-status.json（容器内 /data，running → done/failed）
                                           v
 [页面] --GET /api/backup--> {"request":…,"status":…}
 ```
 
 - **没有请求文件时这一分钟什么也不做**：`--if-requested` 在任何前置检查之前先看 `REQUEST_FILE`，不存在就 `exit 0` 且不打印任何东西——每分钟一次、一天 1440 次，journal 里不会因此多出 1440 行。
-- **最坏延迟 ≈ 60s + 一轮备份耗时**：timer 是 `OnUnitActiveSec=60s`（开机 `OnBootSec=2min` 起第一次），点下去最迟一分钟被捡到；随后就是 §17.3 那一轮的时长（打包 + 上传 + 校验）。
+- **最坏延迟 ≈ 60s + 一轮备份耗时**：轮询间隔 60 秒（现役是用户 cron 每分钟一次；EC2 时代是 timer 的 `OnUnitActiveSec=60s`，开机 `OnBootSec=2min` 起第一次），点下去最迟一分钟被捡到；随后就是 §17.3 那一轮的时长（打包 + 上传 + 校验）。
 - **与每日常规备份互斥**：两者跑的是同一个脚本、同一把 `/var/lock/dc-ai-bot-backup.lock`。正赶上每日那轮在跑，请求那轮打一行「上一轮备份还在跑本轮跳过」就退出，请求文件**不删**，下一分钟再来。
-- **超时**：单元是 `TimeoutStartSec=30min`，超了 systemd 会把它记为失败。此时状态文件可能停在 `running`——页面上一轮 `running` 超过半小时没变化，就去 `journalctl -u dc-ai-bot-backup-request.service` 看（排错顺序见 `docs/hosting.md` §17.5 最后一行）。
+- **超时**：EC2 时代单元是 `TimeoutStartSec=30min`，超了 systemd 记为失败；现役 cron 没有这层超时，脚本自己跑完为止。两种情况状态文件都可能停在 `running`——页面上一轮 `running` 超过半小时没变化，就去看脚本日志（现役是部署目录下的 `backup.cron.log`，EC2 时代是 `journalctl -u dc-ai-bot-backup-request.service`；排错顺序见 `docs/hosting.md` §17.5 最后一行）。
 
 ### 36.4 代码地图
 
@@ -2775,7 +2775,7 @@ CREATE TABLE IF NOT EXISTS reaction_templates (
 | `src/workers/http/app.ts:119` / `:1050` / `:1059` | `deps.backup` 注入点；`GET /api/backup`；`POST /api/backup/run` |
 | `web/src/api.ts:1314` / `:1321` | 前端两条调用；页面在 `web/src/pages/BackupPage.tsx` |
 | `scripts/backup-to-drive.sh` | 唯一的备份逻辑：`STATE_DIR` / `REQUEST_FILE` / `STATUS_FILE` 三个可覆盖变量、`--if-requested` 参数、`status_write` / `status_running` / `status_done` / `status_failed` 与 `trap on_exit EXIT` |
-| `scripts/dc-ai-bot-backup-request.service` / `.timer` | 宿主每分钟看一眼请求文件的单元（与每日那对单元分开，因为日常那对要跑无参数的一轮） |
+| `scripts/dc-ai-bot-backup-request.service` / `.timer` | 宿主每分钟看一眼请求文件的 systemd 单元（EC2 时代的用法；现役宿主用用户 cron 调同一个 `--if-requested`，见 `docs/hosting.md` §14.0） |
 | `docs/hosting.md` §17.6 / §17.7 | 装单元、跑一遍、排错与两份文件的契约表（运维视角） |
 
 ## 37. 流里的错误帧与空回复（`reply-error-2`，2026-10-28）
@@ -5526,7 +5526,7 @@ judge 一直被教成写 MiMo 的形状：开头 `(怅然)` 的风格组 + 正�
 
 - 需求：老段也统一改成新段头。
 - 范围：线上 `conversation_summaries` 共 14 处段头——频道 `234567890123456789` 的 13 段（`（覆盖 … ~ …，最后一句约在 …）`），频道 `345678901234567890` 那唯一一段本来没有段头，按它的 `covered_from`/`covered_to` 补了一段 `（2026年10月26日13时26分-14时57分）`。正文一个字没动。
-- 做法：先 `sqlite3 .backup` 留档 `/opt/dc-ai-bot/data/backup-preheading-20261110T132004Z.sqlite3`，再用一次性 Python（`sqlite3` 模块）就地 UPDATE，正则只匹配 `【记忆段】（覆盖 …）` 与 `【记忆段】（覆盖到 …）` 两种形状，其余字原样带过。
+- 做法：先 `sqlite3 .backup` 留档部署目录下的 `data/backup-preheading-20261110T132004Z.sqlite3`，再用一次性 Python（`sqlite3` 模块）就地 UPDATE，正则只匹配 `【记忆段】（覆盖 …）` 与 `【记忆段】（覆盖到 …）` 两种形状，其余字原样带过。
 - 核对：改完 `grep '覆盖 '` 为 0，全库记忆正文 27,555 → 27,323 字（少了「覆盖」「~」「最后一句约在」这些字与旧段头），13 段的顺序与正文比对未变。
 - 年份一律按 2026：该频道消息时间范围 `2026-10-25T02:32Z`–`2026-11-10T12:34Z`，跨不到年。
 - 没加迁移、没改代码：已落库的段是数据而不是可重放的 SQL；以后若还要统一，照这次的做法重跑即可。
@@ -6422,7 +6422,7 @@ platformKind: message.kind,
 
 ### 91.2 文件桥（无新迁移）
 
-三个文件都在 `/opt/dc-ai-bot/data`，名字与 `src/node/executor-files.ts` 中的常量一一对应：
+三个文件都在部署目录下的 `data/`（容器内 `/data`），名字与 `src/node/executor-files.ts` 中的常量一一对应：
 
 | 文件 | 写入方 | 读取方 | 形状 |
 | --- | --- | --- | --- |
