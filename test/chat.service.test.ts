@@ -4708,6 +4708,52 @@ describe('§音乐工具：聊天里由模型自己判断要不要点歌', () =>
     const explicit = await runMusicAction('插队放晴天', { action: 'play', query: '晴天', priority: false });
     expect(explicit).toEqual([{ action: 'play', query: '晴天', priority: false }]);
   });
+
+  it('模型把清空队列当成 stop 时按原话改判成 clear', async () => {
+    const actions = await runMusicAction('把待播队列清空', { action: 'stop' });
+
+    expect(actions).toEqual([{ action: 'clear' }]);
+  });
+
+  it('清空队列后紧接着换歌单时自动补 replace', async () => {
+    const actions = await runMusicAction('清空队列，然后放这个歌单 https://y.qq.com/n/ryqq_v2/playlist/1234567890', {
+      action: 'playlist',
+      playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+    });
+
+    expect(actions).toEqual([
+      { action: 'playlist', playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890', replace: true },
+    ]);
+  });
+
+  it('模型没调音乐工具时也会按原话真的清空队列', async () => {
+    const actions: MusicAction[] = [];
+    const music = musicPort({
+      execute: async (_guildId, executed) => {
+        actions.push(executed);
+        return { ok: true, message: '已清空待播队列（1 首），当前这首继续放完。' };
+      },
+    });
+    const harness = makeHarness({
+      providers: { 'openai-compat': toolProvider('openai-compat', { text: '好，清空啦。' }) },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+      music,
+    });
+
+    await createChatService(harness.deps).run({ ...CTX, userText: '清空队列' });
+
+    expect(actions).toEqual([{ action: 'clear' }]);
+  });
+
+  it('说不要清空时既不改成 clear 也不补 replace', async () => {
+    const stopped = await runMusicAction('不要清空队列，直接停了吧', { action: 'stop' });
+    expect(stopped).toEqual([{ action: 'stop' }]);
+
+    const played = await runMusicAction('不要清空队列，接着放晴天', { action: 'play', query: '晴天' });
+    expect(played).toEqual([{ action: 'play', query: '晴天' }]);
+  });
 });
 describe('§成就工具：聊天里查询与签到', () => {
   it('achievements 工具随状态下发；签到后正文为空会补交付一次，不重复签到', async () => {

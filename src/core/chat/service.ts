@@ -106,11 +106,13 @@ import {
   CONTEXT_TOOL_REASONING_EFFORT,
   CONTEXT_TOOL_SYSTEM,
   CONTEXT_TOOL_TURN,
+  ACHIEVEMENT_TOOL_NAME,
   accumulateToolCalls,
   achievementActionOf,
   buildContextTools,
   budgetedHistory,
   composeContextBody,
+  MUSIC_TOOL_NAME,
   musicActionOf,
   readToolReply,
   replyOnlyTools,
@@ -253,6 +255,17 @@ function wantsShuffle(text: string): boolean {
   if (body === '') return false;
   if (/(?:不要|不用|别|取消|关闭|关掉|停止)\s*(?:随机|随机播放)/.test(body)) return false;
   return /随机/.test(body);
+}
+
+/**
+ * 用户原话里的「清空待播队列」意图。否定说法优先判否；只提清空、没提队列/歌曲的不算
+ * （「清空聊天记录」这类别把它当成清空队列）。
+ */
+function wantsClearQueue(text: string): boolean {
+  const body = text.trim();
+  if (body === '') return false;
+  if (/(?:不要|不用|别|取消)\s*(?:清空|清掉|清理)/.test(body)) return false;
+  return /(?:清空|清掉|清理)/.test(body) && /(?:队列|待播|歌单|歌曲|后面)/.test(body);
 }
 
 /** 用户原话里的插队意图；否定说法优先判否，避免「不要插队」反而插队 */
@@ -1727,6 +1740,35 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
             // 音乐是副作用工具：只认第一条 music 调用，执行一次后即使正文为空也不能整轮重试，
             // 否则同一首歌会被重复入队。因此它优先于画图/音频，一轮只做一种工具。
             musicAction = musicDescription === '' ? null : musicActionOf(first.calls);
+            // 模型常把「清空队列」当成 stop（连语音连接一起退）：原话已经说了清空，这里改判成 clear。
+            if (musicAction !== null && musicAction.action === 'stop' && wantsClearQueue(ctx.userText)) {
+              musicAction = { ...musicAction, action: 'clear' };
+            }
+            // 「清空队列再放这个歌单」：模型只给了 play/playlist 时补 replace，先清待播再排队。
+            if (
+              musicAction !== null &&
+              musicAction.replace === undefined &&
+              (musicAction.action === 'play' || musicAction.action === 'playlist') &&
+              wantsClearQueue(ctx.userText)
+            ) {
+              musicAction = { ...musicAction, replace: true };
+            }
+            // 模型一个副作用工具都没调、原话却明确要清空队列：直接执行，别只回一句「好的」。
+            // 只读工具（context / story_reply）不算副作用，调了它们也照样兜底。
+            if (
+              musicAction === null &&
+              musicDescription !== '' &&
+              wantsClearQueue(ctx.userText) &&
+              first.calls.every(
+                (call) =>
+                  call.name !== MUSIC_TOOL_NAME &&
+                  call.name !== ACHIEVEMENT_TOOL_NAME &&
+                  !drawTools.some((tool) => tool.function.name === call.name) &&
+                  !audioTools.some((tool) => tool.function.name === call.name),
+              )
+            ) {
+              musicAction = { action: 'clear' };
+            }
             // 模型偶尔把「随机播放这个歌单」只解析成 playlist，漏掉 shuffle 参数；
             // 用户原话已经说了随机，这里补上，避免歌单按原顺序入队。
             if (

@@ -6837,7 +6837,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 30 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 31 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6871,6 +6871,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §98 | `music-store-1` | 2026-12-02 | 收藏歌单落库 |
 | §100 | `music-rooms-1` | 2026-12-02 | 语音房音乐改多服务器 |
 | §101 | `music-clear-1` | 2026-12-02 | 清空待播队列 |
+| §101 | `music-clear-2` | 2026-12-02 | 按原话纠正音乐动作 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -6961,7 +6962,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 再往前退回 `bot-names-2` 或更早：设置文件也不读 v2，行为同 §96.8 的旧链。
 - 只想停用某间：后台「停用这间」；想全停又保留配置就逐台停用。删掉 `/data/music-settings.json` 后重启会按 env 重新播种（等于回到单服），两个 env 都空则没有任何房间。
 
-## 101. 清空待播队列（music-clear-1，2026-12-02）
+## 101. 清空待播队列（music-clear-1 / music-clear-2，2026-12-02）
 
 ### 101.1 需求与缺口
 
@@ -6986,8 +6987,9 @@ grep -n '^## ' docs/architecture.md | tail -5
 ### 101.4 验证
 
 - 定向：`test/node.music-rooms.test.ts` 5 passed（新增 `clear` 的空队列文案与未启用服务器拒绝）；`test/chat.context-tool.test.ts` 30 passed（参数键集合加 `replace`、action 枚举加 `clear`、新增 clear/replace 解析用例）；`test/admin.crud.test.ts` 39 passed（路由清单补 `POST /api/music/clear`）；`test/admin.music.test.ts` 与 `test/chat.service.test.ts` 的端口假实现补 `clearQueue`。
-- 全量：主配置 112 files / 2025 passed；Node 配置 17 files / 193 passed + 2 skipped；`typecheck` 与 `typecheck:web` 通过；`privacy:scan` 扫描 361 文件 0 命中。
-- 构建：`npm run build:web` 通过（`dist/web/assets/index-nG2Gc2LF.js` 556.98 kB / gzip 152.63 kB、`index-DGvGmigt.css` 31.83 kB）；门牌 `music-clear-1`。
+- 全量：主配置 112 files / 2029 passed；Node 配置 17 files / 193 passed + 2 skipped；`typecheck` 与 `typecheck:web` 通过；`privacy:scan` 扫描 361 文件 0 命中。
+- 构建：`npm run build:web` 通过（`dist/web/assets/index-nG2Gc2LF.js` 556.98 kB / gzip 152.63 kB、`index-DGvGmigt.css` 31.83 kB）；首轮门牌 `music-clear-1`，第二轮补兜底后换成 `music-clear-2`（§101.7）。
+- 第二轮定向：`test/chat.service.test.ts` 的 `§音乐工具` 新增 4 例——`stop` 按原话改判 `clear`、清空后换歌单补 `replace`、模型没调音乐工具时兜底 `clear`、说「不要清空」时 `stop`/`play` 都不动。
 
 ### 101.5 回滚
 
@@ -6999,3 +7001,12 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 写入方式：`PUT /api/prompts`，body 为 `{scope, scopeId, segments}`，整组 55 段原样回写、只换第 43 段的 `content`；服务端只校验段形状与未知 `{{var}}`（`src/workers/http/app.ts:1350-1358`），不校验文案。改完 `GET /api/prompts` 读回，确认只有第 43 段变了、其余 54 段逐字相同。
 - 备份：改动前的两份预设整组 JSON 存在服务器部署用户家目录下的 `prompts-backup-preset43.json`（307 KB），要退回旧文案就按 `scope`/`scopeId` 把它整组 PUT 回 `/api/prompts`。
 - 预设每条消息现取（`src/core/chat/service.ts:1296-1298`），改完即生效、不用重启容器；但重新导入酒馆预设会整层覆盖，导入后必须把这三行补回，否则「清空」又会被当成 `stop`。
+### 101.7 按原话纠正动作（music-clear-2，第二轮）
+
+- 预设补完后仍然不灵：用户说「清空队列」，容器日志里那一轮 0 次 `clear`、0 次 `stop`，音乐工具根本没被调用（只有文字回复）。原因是上下文工具模式（§55）下预设正文不进 `system`：`promptParts.before/after` 被 `composeContextBody` 塞进 `context` 工具的 description，而 `music` 工具与 `context` 同在第一次请求下发（`src/core/chat/context-tool.ts:199-221`）。模型要在这一轮决定动作，直接调 `music` 就够了，不会先去读 `context` 的描述，所以「点歌」段写的 `clear` 对动作选择几乎不起作用。
+- 兜底（`src/core/chat/service.ts`，与 `shuffle` / `priority` 的既有兜底同一层）：`wantsClearQueue(text)` 判原话——出现「清空/清掉/清理」且同时出现「队列/待播/歌单/歌曲/后面」才算，前面带「不要/不用/别/取消」直接判否（「清空聊天记录」这类不算）。命中后三处纠正：
+  1. 模型给 `stop` -> 改成 `clear`（原话要的是清待播，不是退房）；
+  2. 模型给 `play` / `playlist` 且没写 `replace` -> 补 `replace: true`；
+  3. 模型一个副作用工具都没调（只调了 `context` / `story_reply` 这类只读工具，或什么都没调） -> 直接执行 `clear`。
+- 只读工具不算副作用：兜底前检查 `first.calls` 里没有 `music` / `achievements` 以及本轮下发的画图、音频工具名，免得抢走模型已经发起的其它媒体动作。
+- 代价与边界：这是关键词兜底，不是语义理解——「清空」与「队列」必须同时出现；只要原话命中，模型给出的 `stop` 或 `play/playlist` 就会被纠正，模型没有「用户说要清空但我决定留一手」的表达空间。

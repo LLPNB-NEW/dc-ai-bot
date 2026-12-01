@@ -20,20 +20,20 @@
 | P8 | **EC2 安全组 22 端口收敛来源 IP** | `docs/hosting.md:628`：目前只放行 22/80/443，**22 未限制来源** | 无代码改动 | 需要服务器/控制台权限，得你本人或明确授权后我才能做 |
 | ~~P9~~ | ~~文档门牌梳理~~ **已完成**（纯文档，不换门牌）：`docs/architecture.md` 新 §99 收录 28 条带门牌的节、16 条没有独立节的门牌、发版必须一起动的 8 处位置，以及已知漂移（§76 缺号、§75 节头缺门牌、多处历史段仍写 `engine.ts:133`、`voice-music-1` 全仓零记录） | `docs/architecture.md` §99；`docs/hosting.md:262` 与 `docs/operations.md` 版本链各加一行指向它 | — | — |
 | ~~P10~~ | ~~语音房音乐改多服务器~~ **已完成**（`music-rooms-1`）：后台先列 bot 已加入的服务器，再逐台启用、选默认频道、停用；每服独立语音连接、队列与随机/循环，可同时多服放歌；`DISCORD_VOICE_*` 降为首次播种，`music-settings.json` 升到 v2，无新迁移 | `docs/architecture.md` §100；`test/node.music-rooms.test.ts` 5 例 | — | — |
-| ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例 | — | — |
+| ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6）；第二轮 `music-clear-2` 发现预设在这套上下文工具模式下不进 `system`，改成聊天层按原话纠正 `stop`/`play`/无调用（§101.7） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例、`test/chat.service.test.ts` 兜底 4 例 | — | — |
 
 ## 2 建议顺序
 
 1. **P1 先验证**（半小时、不改代码）：验证不过就把它从 P1 降级，避免为一颗不亮的灯泡铺线。
 2. **P3 / P4 两块大的**：P2 已在 `music-store-1` 交付（§98），下一步要么先定图片留存策略（P3），要么先确认 QQ 开放平台的富媒体上行权限（P4）。
-3. **音乐多服务器**已在 `music-rooms-1` 交付（§100），**清空待播队列**随后在 `music-clear-1` 补上（§101）：后台先选服务器再管房间，`music-settings.json` 自动从 v1 升 v2，没有新迁移；部署后到「音乐」页把要放歌的服务器逐台启用并选默认频道，队列要换血就点「清空队列」或在聊天里说「清空队列再放这个歌单」。
+3. **音乐多服务器**已在 `music-rooms-1` 交付（§100），**清空待播队列**随后在 `music-clear-1` 补上（§101），第二轮在 `music-clear-2` 加了按原话纠正的兜底（§101.7）：后台先选服务器再管房间，`music-settings.json` 自动从 v1 升 v2，没有新迁移；部署后到「音乐」页把要放歌的服务器逐台启用并选默认频道，队列要换血就点「清空队列」或在聊天里说「清空队列再放这个歌单」。
 4. **告一段落**：P9 已交付（§99），文档、门牌、测试三处对齐；剩余 P5–P8 都是「有前置条件才动」的类型，没前置就摆着。
 
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'music-clear-1'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:12` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2025 例；Node 17 文件 / 193 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 51。
+- 门牌：`GATEWAY_BUILD = 'music-clear-2'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:12` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2029 例；Node 17 文件 / 193 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 51。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 
