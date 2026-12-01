@@ -6,7 +6,7 @@
 > `docs/architecture.md` §30，这里只讲"怎么做"。
 
 - 目标形态：一台小机器（t3.micro 1 GiB 够用；实际规格按负载选择，见 §12）跑 `docker compose`，两个主容器 —— `bot`（Node 22 单文件 `dist/server.mjs`）+ `caddy`（自动 HTTPS）；需要宿主机代理时另有可选的 `proxy` 桥（§3.3）。
-- 公网地址：**不绑弹性 IP**，用实例当前的动态 IP，靠 systemd 定时器把 A 记录跟住它（见 §14）；IP 变了最多 2 分钟自愈。
+- 公网地址：**现役是家里那台机器 + 域名 `dcai.lpanb.com`**，A 记录由 cron 脚本跟住家用动态 IP（现役形态见 §14.0）。§12–§14.1 里的「EC2 + 弹性 IP/动态 IP 定时器」是 2026-10-27 那一轮的历史记录，实例已退役。
 - 数据：一个 SQLite 文件 `./data/dc-ai-bot.sqlite3`（成就、雪花、签到、抽奖、商店与身份组发放记录也在这里）；如果启用了语音房点歌，收藏歌单也在 SQLite 里（老的 `./data/music-playlists.json` 首次启动自动导入并改名为 `.imported`），另有按服务器存的房间配置 `./data/music-settings.json`（默认频道与随机/循环）；如果用过后台扫码登录，还有 `./data/qq-music-cookie.json`（权限 600，别提交）。网关不落盘任何东西，重启即全新 IDENTIFY。
 - 附属服务：`pg-relay`（Gemini playground 执行器接入层，独立 compose 项目 `/opt/pg-relay`）。
 - 门牌：`GATEWAY_BUILD = 'music-clear-2'`（`src/workers/gateway/engine.ts:152`）。日志里看到
@@ -581,7 +581,7 @@ docker compose exec bot node -e "fetch('http://127.0.0.1:8787/api/health').then(
 
 ---
 
-## 12 EC2 部署的实际记录（2026-10-27，同一台机器，最终形态见 §14）
+## 12 EC2 部署的实际记录（2026-10-27 那一轮，**已退役**；现役形态见 §14.0）
 
 手册前面是「通用做法」，这一节是这台机器的**实际参数**，排错时先看这里。
 
@@ -625,7 +625,7 @@ docker compose exec bot node -e "fetch('http://127.0.0.1:8787/api/health').then(
 ### 12.4 已知仍待办
 
 - ~~数据库每日备份还没配~~ 已配（2026-10-28）：`dc-ai-bot-backup.timer` 每天北京时间 04:00 把快照推到 Google Drive，留 30 份，见 §17。
-- 安全组目前只放行 22/80/443；**22 未限制来源 IP**，建议收敛到固定出口。
+- ~~安全组只放行 22/80/443，22 未限制来源 IP，建议收敛到固定出口~~ **作废**（2026-12-02）：那台 EC2 已退役，现役机器在家里、22 只暴露在家用网络内，这条不用再跟。
 
 ---
 
@@ -675,14 +675,23 @@ curl -s https://example.com/api/health  # 过隧道，跟 Discord 看到的相�
 - 不再有 25 秒优雅退出的约束（那是给 Docker 的 SIGTERM 准备的），本机直接关窗口就是硬停；SQLite 用 WAL，硬停最多丢最后一个未 checkpoint 的事务。
 - 想回云端：`npx wrangler deploy` + 把 Interactions URL 改回 Worker 地址 + 停本机两个进程（见 §10.4）；或者照 §12 重开那台 EC2。
 - **2026-10-27 已回 EC2 常驻**，本机这轮退役：
-  「启动」文件夹里的两个 `.cmd` 已删除，本机不再自动起 bot 与隧道；隧道与配置保留为应急入口。最终形态见 §14。
+  「启动」文件夹里的两个 `.cmd` 已删除，本机不再自动起 bot 与隧道；隧道与配置保留为应急入口。现役形态见 §14.0。
 
-## 14 最终形态：EC2 常驻 + 动态 IP 自动同步（2026-10-27 起）
+## 14 托管形态演变（§14.0 现役；§14.1 起是 EC2 那一轮的历史）
 
-§13 的本机 + 隧道只试跑了一轮。已定：**bot 回 EC2 常驻，不绑弹性 IP** —— 实例六个月内免费、到期就不用了，
+### 14.0 现役部署形态（2026-12-02 核对）
+
+- 宿主机：家里那台 Ubuntu（`hostname` = `lpa`），**不是 EC2**，与其它自托管服务同机。
+- 目录：compose 项目在 `/home/llp/dc-ai-bot`（`docker-compose.yml`、`Caddyfile`、`.env`、`data/`），**源码不在那里**；每个版本按门牌另放 `/home/llp/dc-ai-bot-build-<门牌>`，用 `Dockerfile.offline`（`FROM` 上一版镜像分层）构建出 `dc-ai-bot-bot:<门牌>`，再 tag 成 `latest` 由 compose 起。所以现役机器上**没有** `/opt/dc-ai-bot`，也**没有** `dc-ai-bot-*.timer`。
+- 公网入口：`dcai.lpanb.com`，Caddy 容器自动签证书；bot 只在内部 8787 监听。A 记录由用户 cron `/home/llp/bin/cf-ddns.sh` 每 5 分钟跟随家用动态 IP——作用与 §14.1 那个 systemd 定时器相同，实现换了。
+- 备份：用户 cron `/home/llp/bin/dc-ai-bot-backup.sh`，每天 04:00 CST 跑一次，另每分钟轮询后台「立即备份」请求；产物在 `/home/llp/backups` 与项目内 `backups/`，远端留 30 份。§17 的脚本、授权与保留策略都不变，只是执行者从 systemd 换成了 cron（2026-12-02 核对：04:00 那轮成功，日志 `backup ok file=dc-ai-bot-20261201T200002Z.tar.gz bytes=4440503 kept_remote=30`）。
+- 回滚：`docker tag dc-ai-bot-bot:<上一版门牌> latest` 后 `docker compose up -d bot`；旧镜像都留着。
+- §12、§13、§14.2–§14.5 与 §17.2 的 systemd 写法保留作历史参考，照抄前先对照本节。
+
+### 14.1 EC2 那一轮：为什么放掉弹性 IP 也不涨价
+
+§13 的本机 + 隧道只试跑了一轮。当时定了：**bot 回 EC2 常驻，不绑弹性 IP** —— 实例六个月内免费、到期就不用了，
 没必要为 IPv4 再付一份钱，也不想多管一个 EIP 资源。代价是**停止再启动后公有 IPv4 会变**，得让域名自己跟上。
-
-### 14.1 为什么放掉弹性 IP 也不涨价
 
 AWS 自 2024-02-01 起，**所有公有 IPv4 不管是不是弹性 IP 都按 $0.005/小时计费**（≈$3.65/月）。
 所以「释放 EIP 换动态 IP」省的只有运维复杂度，账单不变；真正的大头是实例本身
@@ -915,6 +924,8 @@ sudo rclone about gdrive:                      # 打印配额/用量 = 授权成
 - 上面 `token =` 里是占位符，真 token 只该出现在你自己的终端与这个 600 的文件里，别贴进 issue、聊天或仓库。
 
 ### 17.2 装 systemd 单元
+
+> 现役机器上这一段没有用：备份是用户 cron 跑的（见 §14.0）。下面的 unit 文件仍留在仓库里，供将来换回 systemd 或照抄到别的机器。
 
 ```bash
 # 在仓库目录里执行（git pull 之后）
