@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlaylistStore } from '../src/node/music/playlists';
 import { MusicSettingsStore, normalizeRepeatMode } from '../src/node/music/settings';
+import { requeueFinished } from '../src/node/music/service';
 import {
   buildVkeyBody,
   parsePlaylistId,
   parsePlaylistPayload,
   parseSearchPayload,
   parseVkeyPayload,
+  QqMusicClient,
   type Song,
 } from '../src/node/music/qq-music';
 
@@ -52,6 +54,39 @@ describe('QQ 音乐响应解析', () => {
     expect(songs).toEqual([
       { mid: 'mid-1', mediaMid: 'file-1', name: '晴天', singers: ['周杰伦', '另一位'], durationSec: 269, vip: true },
       { mid: 'mid-2', mediaMid: 'mid-2', name: '免费歌', singers: [], durationSec: 0, vip: false },
+    ]);
+  });
+
+  it('搜索改走 search_for_qq_cp，响应仍按 song.list 解析', async () => {
+    const urls: string[] = [];
+    const client = new QqMusicClient({
+      fetch: async (url) => {
+        urls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              song: {
+                list: [
+                  {
+                    songmid: 'mid-1',
+                    media_mid: 'file-1',
+                    songname: '晴天',
+                    singer: [{ name: '周杰伦' }],
+                    interval: 269,
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      },
+    });
+    const songs = await client.search('晴天');
+    expect(urls[0]).toContain('/soso/fcgi-bin/search_for_qq_cp?');
+    expect(songs).toEqual([
+      { mid: 'mid-1', mediaMid: 'file-1', name: '晴天', singers: ['周杰伦'], durationSec: 269, vip: false },
     ]);
   });
 
@@ -212,5 +247,34 @@ describe('收藏歌单存储', () => {
     await expect(store.removeSong(playlist.id, -1)).rejects.toThrow('这首歌不在歌单里');
     await expect(store.removeSong(playlist.id, 0.5)).rejects.toThrow('这首歌不在歌单里');
     await expect(store.create('   ', [])).rejects.toThrow('歌单需要一个名字');
+  });
+});
+
+describe('播放队列收尾', () => {
+  interface Entry {
+    name: string;
+    priority?: boolean;
+  }
+
+  it('单曲循环把当前歌放回连续插队块之后，插队歌本身只播一次', () => {
+    const queue: Entry[] = [
+      { name: '插队一', priority: true },
+      { name: '插队二', priority: true },
+    ];
+    const current: Entry = { name: '当前歌' };
+    expect(requeueFinished(queue, current, 'one', false)).toBe(false);
+    expect(queue.map((entry) => entry.name)).toEqual(['插队一', '插队二', '当前歌']);
+
+    const priority = queue.shift();
+    expect(priority?.name).toBe('插队一');
+    expect(requeueFinished(queue, priority as Entry, 'one', false)).toBe(true);
+    expect(queue.map((entry) => entry.name)).toEqual(['插队二', '当前歌']);
+  });
+
+  it('列表循环与手动切歌都进历史，不插回队列', () => {
+    const queue: Entry[] = [{ name: '后面的歌' }];
+    expect(requeueFinished(queue, { name: '当前歌' }, 'all', false)).toBe(true);
+    expect(requeueFinished(queue, { name: '当前歌' }, 'one', true)).toBe(true);
+    expect(queue.map((entry) => entry.name)).toEqual(['后面的歌']);
   });
 });

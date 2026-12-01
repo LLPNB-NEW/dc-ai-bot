@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createChatService, renderReactionGuide } from '../src/core/chat/service';
+import { createChatService, renderLocationBlock, renderReactionGuide } from '../src/core/chat/service';
 import type { ChatServiceDeps, TurnEvents } from '../src/core/chat/service';
 import { DEFAULT_REACTION_GUIDE } from '../src/core/chat/reaction-guide';
 import { DEFAULT_BODY_EMOJI_GUIDE } from '../src/core/chat/body-emoji';
@@ -931,9 +931,10 @@ describe('run 头部 NONE 兜底剥离', () => {
   });
 });
 
-/** 平台元信息：@ 规则 + 表情规则；预设段在前，身份块在有预设段时整段不出现（§52） */
-function platformHead(_ctx: TurnContext, _date: string): string {
-  return renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE);
+/** 平台元信息：地点 + @ 规则 + 表情规则；预设段在前，身份块在有预设段时整段不出现（§52） */
+function platformHead(ctx: TurnContext, _date: string): string {
+  const location = renderLocationBlock(ctx);
+  return (location === '' ? '' : location) + renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE);
 }
 
 function segment(id: string, content: string, extra: Partial<PromptSegment> = {}): PromptSegment {
@@ -941,6 +942,7 @@ function segment(id: string, content: string, extra: Partial<PromptSegment> = {}
 }
 
 describe('run 系统提示词', () => {
+
   it('模板变量取自 TurnContext，date 为 UTC YYYY-MM-DD（单段前置时与旧行为逐字一致）', async () => {
     const requests: LlmRequest[] = [];
     const harness = makeHarness({
@@ -1101,8 +1103,8 @@ describe('run 系统提示词', () => {
     // 预设段回到天头，平台元信息跟在它后面；摘要不进 system，跟着本轮用户消息一起发（§52）
     expect(system.startsWith('前置设定\n\n' + platformHead(CTX, new Date().toISOString().slice(0, 10)))).toBe(true);
     expect(system).not.toContain('不该出现的停用段');
-    // 有预设段时身份块整段不出现（§52），平台元信息从 @ 规则起
-    expect(system).not.toContain('【当前对话】');
+    // 有预设段时身份块整段不出现（§52），但地点块仍然保留；平台元信息从 @ 规则起
+    expect(system).toContain('【当前对话】这里：测试公会 · 测试频道。');
     expect(system.indexOf('【提及】')).toBeGreaterThan(system.indexOf('前置设定'));
     expect(system).not.toContain('之前的记忆');
     expect(system.endsWith('后置补充')).toBe(true);
@@ -3656,7 +3658,7 @@ describe('§55 上下文工具模式（contextTool）', () => {
     expect(harness.requests).toHaveLength(0);
     const request = requests[0];
     // 平台元信息一段都不发：system 只剩那句平台中性的话
-    expect(request?.system).toBe(CONTEXT_TOOL_SYSTEM);
+    expect(request?.system).toBe(renderLocationBlock(CTX) + '\n\n' + CONTEXT_TOOL_SYSTEM);
     // 顶层 user 只有固定那一句：用户原话改藏进描述体（线上实测这样才不进拒答）
     expect(request?.messages).toEqual([{ role: 'user', content: CONTEXT_TOOL_TURN }]);
     expect(request?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
@@ -3721,8 +3723,8 @@ describe('§55 上下文工具模式（contextTool）', () => {
     const result = await createChatService(harness.deps).run({ ...CTX, platform: 'qq', platformKind: 'qq_c2c' });
 
     const anchor = '【平台】本轮对话发生在 QQ 单聊（不是 Discord）。\n\n';
-    expect(requests[0]?.system).toBe(anchor + CONTEXT_TOOL_SYSTEM);
-    expect(requests[1]?.system.startsWith(anchor + CONTEXT_REPLY_SYSTEM_PREFIX)).toBe(true);
+    expect(requests[0]?.system).toBe(anchor + renderLocationBlock(CTX) + '\n\n' + CONTEXT_TOOL_SYSTEM);
+    expect(requests[1]?.system.startsWith(anchor + renderLocationBlock(CTX) + '\n\n' + CONTEXT_REPLY_SYSTEM_PREFIX)).toBe(true);
     expect(result.text).toBe('正文');
   });
 
@@ -4012,6 +4014,7 @@ describe('§55 上下文工具模式（contextTool）', () => {
     const description = requests[0]?.tools?.[0]?.function.description ?? '';
     expect(description).not.toContain('【世界书】');
     expect(description).toContain(PRESET + '\n\n<recall>');
+    expect(requests[0]?.system).toContain(renderLocationBlock(CTX));
   });
 
   it('这一模式现在走 chatStream：chat() 一次都没调，正文仍来自 story_reply 的 game_content', async () => {
@@ -4096,10 +4099,10 @@ describe('§55 上下文工具模式（contextTool）', () => {
 
     expect(streamCalls).toBe(2);
     // 第一回合：整份上下文在 context 的描述里，两个工具都在
-    expect(requests[0]?.system).toBe(CONTEXT_TOOL_SYSTEM);
+    expect(requests[0]?.system).toBe(renderLocationBlock(CTX) + '\n\n' + CONTEXT_TOOL_SYSTEM);
     expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
     // 第二回合：上下文搬到 system，工具只剩回复工具，顶层那句 user 原样重发
-    expect(requests[1]?.system.startsWith(CONTEXT_REPLY_SYSTEM_PREFIX)).toBe(true);
+    expect(requests[1]?.system.startsWith(renderLocationBlock(CTX) + '\n\n' + CONTEXT_REPLY_SYSTEM_PREFIX)).toBe(true);
     expect(requests[1]?.system).toContain(PRESET);
     expect(requests[1]?.system).toContain('上一轮问题');
     expect(requests[1]?.tools?.map((tool) => tool.function.name)).toEqual(['story_reply']);
@@ -4663,6 +4666,35 @@ describe('§音乐工具：聊天里由模型自己判断要不要点歌', () =>
     expect(actions).toEqual([
       { action: 'playlist', playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890' },
     ]);
+  });
+
+  it('用户说插队而模型漏了 priority 时自动补到下一首', async () => {
+    const actions = await runMusicAction('插队放晴天', { action: 'play', query: '晴天' });
+
+    expect(actions).toEqual([{ action: 'play', query: '晴天', priority: true }]);
+  });
+
+  it('用户说优先放歌单时自动补 priority', async () => {
+    const actions = await runMusicAction('优先放这个歌单', {
+      action: 'playlist',
+      playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+    });
+
+    expect(actions).toEqual([
+      {
+        action: 'playlist',
+        playlist: 'https://y.qq.com/n/ryqq_v2/playlist/1234567890',
+        priority: true,
+      },
+    ]);
+  });
+
+  it('明确不要插队时不会被兜底打开，模型显式 false 也保留', async () => {
+    const queued = await runMusicAction('不要插队，正常排队放晴天', { action: 'play', query: '晴天' });
+    expect(queued).toEqual([{ action: 'play', query: '晴天' }]);
+
+    const explicit = await runMusicAction('插队放晴天', { action: 'play', query: '晴天', priority: false });
+    expect(explicit).toEqual([{ action: 'play', query: '晴天', priority: false }]);
   });
 });
 describe('§成就工具：聊天里查询与签到', () => {

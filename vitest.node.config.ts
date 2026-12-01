@@ -6,6 +6,8 @@ export default defineConfig({
   test: {
     root: '.',
     environment: 'node',
+    // .agents 是 DSH 子代理的临时 worktree，避免把旧副本当测试跑
+    exclude: ['.agents/**'],
     include: ['test/node.*.test.ts', 'test/*.node.test.ts'],
   },
 });

@@ -76,7 +76,7 @@ function findSummary(items: ConversationSummary[], key: SummaryKey): Conversatio
 function describeSummaryError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.code === 'BAD_CHANNEL_KEY') return '服务器 / 频道 ID 不合法：只能是 1–32 位数字';
-    if (error.code === 'BAD_SUMMARY') return '摘要正文不合法：去掉首尾空白后需 1–8000 字';
+    if (error.code === 'BAD_SUMMARY') return '摘要正文不合法：去掉首尾空白后不能为空';
     if (error.code === 'BAD_COVERED_UNTIL') return '覆盖楼层不合法：必须是非负整数，且不超过该频道最新消息 ID';
     if (error.code === 'SUMMARY_UNAVAILABLE') return '服务端没有接上摘要能力，暂时无法重新总结';
     if (error.code === 'SUMMARY_FAILED') {

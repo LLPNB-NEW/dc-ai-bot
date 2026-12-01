@@ -4659,12 +4659,12 @@ export function musicStop(): Promise<MusicOutcome> {
   return musicOutcome('/api/music/stop');
 }
 
-export function musicPlay(query: string): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/play', { query });
+export function musicPlay(query: string, priority = false): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/play', priority ? { query, priority: true } : { query });
 }
 
-export function musicPlayPlaylist(ref: string): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/playlist', { ref });
+export function musicPlayPlaylist(ref: string, priority = false): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/playlist', priority ? { ref, priority: true } : { ref });
 }
 
 export function musicSetMode(mode: { shuffle?: boolean; repeat?: MusicRepeatMode }): Promise<MusicOutcome> {

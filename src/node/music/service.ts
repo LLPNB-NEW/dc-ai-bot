@@ -84,6 +84,26 @@ interface QueueEntry {
   song: Song;
   /** 单曲点歌时已经解析过；歌单批量入队时留空，轮到它再解析。 */
   url?: string;
+  /** 插队入队：单曲循环时也先让它播完。 */
+  priority?: boolean;
+}
+
+/**
+ * 播完的歌放回队列：返回 true 表示该进历史。
+ * 手动切歌、插队歌只播一次；单曲循环下当前歌回到连续插队块之后，避免插队歌互相循环。
+ */
+export function requeueFinished<T extends { priority?: boolean }>(
+  queue: T[],
+  finished: T,
+  repeat: MusicRepeatMode,
+  skipped: boolean,
+): boolean {
+  if (skipped || finished.priority === true) return true;
+  if (repeat !== 'one') return true;
+  let insertAt = 0;
+  while (insertAt < queue.length && queue[insertAt]?.priority === true) insertAt += 1;
+  queue.splice(insertAt, 0, finished);
+  return false;
 }
 
 const DEFAULT_IDLE_LEAVE_MS = 5 * 60 * 1000;
@@ -332,15 +352,8 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
       current = null;
       currentEntry = null;
       killFfmpeg();
-      if (finished !== null) {
-        if (skipRequested) {
-          // 手动切歌进入历史，但绝不在单曲循环下原地重播。
-          history.push(finished);
-        } else if (repeat === 'one') {
-          queue.unshift(finished);
-        } else {
-          history.push(finished);
-        }
+      if (finished !== null && requeueFinished(queue, finished, repeat, skipRequested)) {
+        history.push(finished);
       }
       skipRequested = false;
       void playNext();
@@ -479,26 +492,35 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
     return ok('已退出语音频道。');
   }
 
-  async function play(query: string): Promise<MusicOutcome> {
+  async function play(query: string, priority = false): Promise<MusicOutcome> {
     const keyword = query.trim();
     if (keyword === '') return fail('想听什么？给我一个歌名吧。');
     try {
       const playable = await qq.find(keyword);
       if (connection === null) await ensureConnection();
       const idleBefore = current === null && queue.length === 0;
+      const hadCurrent = current !== null;
       if (idleBefore) history = [];
-      queue.push({ song: playable.song, url: playable.url });
+      const entry: QueueEntry = { song: playable.song, url: playable.url, ...(priority ? { priority: true } : {}) };
+      if (priority) queue.unshift(entry);
+      else queue.push(entry);
       if (current === null) await playNext();
-      if (idleBefore && current !== null && current.mid === playable.song.mid) {
+      if (
+        !hadCurrent &&
+        current !== null &&
+        current.mid === playable.song.mid &&
+        (idleBefore || priority)
+      ) {
         return ok('正在播放：' + songLine(playable.song));
       }
+      if (priority) return ok('已插队，下一首播放：' + songLine(playable.song));
       return ok('已加入队列：' + songLine(playable.song) + '（第 ' + String(queue.length) + ' 首待播）');
     } catch (error) {
       return fail(errorMessage(error));
     }
   }
 
-  async function playPlaylist(ref: string): Promise<MusicOutcome> {
+  async function playPlaylist(ref: string, priority = false): Promise<MusicOutcome> {
     const key = ref.trim();
     if (key === '') return fail('要放哪个歌单？给我 QQ 歌单链接或收藏歌单名字。');
     try {
@@ -516,16 +538,23 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
       if (songs.length === 0) return fail('这个歌单里没有歌。');
       if (connection === null) await ensureConnection();
       const idleBefore = current === null && queue.length === 0;
+      const hadCurrent = current !== null;
       if (idleBefore) history = [];
       const entries: QueueEntry[] = songs.map((song) => ({ song }));
-      for (const entry of shuffle ? shuffled(entries) : entries) queue.push(entry);
+      const ordered = (shuffle ? shuffled(entries) : entries).map((entry) =>
+        priority ? { ...entry, priority: true } : entry,
+      );
+      if (priority) queue.unshift(...ordered);
+      else queue.push(...ordered);
       if (current === null) await playNext();
+      const playingNow = !hadCurrent && current !== null && (idleBefore || priority);
       return ok(
-        (idleBefore && current !== null ? '正在播放歌单「' : '已加入歌单「') +
+        (playingNow ? '正在播放歌单「' : priority ? '已插队歌单「' : '已加入歌单「') +
           name +
           '」的 ' +
           String(songs.length) +
           ' 首' +
+          (priority && !playingNow ? '，接下来播放' : '') +
           (shuffle ? '，随机播放' : '') +
           '。',
       );
@@ -644,10 +673,10 @@ export async function createMusicService(options: MusicServiceOptions): Promise<
       switch (action.action) {
         case 'play':
           // 模型有时把歌单链接塞进 play 的 playlist 字段；有 playlist 就按歌单处理，不再当歌名搜。
-          if (action.playlist !== undefined) return withMode(await playPlaylist(action.playlist));
-          return withMode(await play(action.query ?? ''));
+          if (action.playlist !== undefined) return withMode(await playPlaylist(action.playlist, action.priority === true));
+          return withMode(await play(action.query ?? '', action.priority === true));
         case 'playlist':
-          return withMode(await playPlaylist(action.playlist ?? action.query ?? ''));
+          return withMode(await playPlaylist(action.playlist ?? action.query ?? '', action.priority === true));
         case 'skip':
           return withMode(await skipPlayback());
         case 'stop':

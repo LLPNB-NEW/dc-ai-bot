@@ -48,6 +48,7 @@ export default function MusicPage() {
   const [busy, setBusy] = useState('');
   const [channelId, setChannelId] = useState('');
   const [query, setQuery] = useState('');
+  const [priority, setPriority] = useState(false);
   const [playlistRef, setPlaylistRef] = useState('');
   const [playlistName, setPlaylistName] = useState('');
   const [playlistSource, setPlaylistSource] = useState('');
@@ -151,7 +152,7 @@ export default function MusicPage() {
       setError('先填歌名或歌手');
       return;
     }
-    if (await act(() => musicPlay(value))) setQuery('');
+    if (await act(() => musicPlay(value, priority))) setQuery('');
   }
 
   async function handlePlayPlaylist(): Promise<void> {
@@ -160,7 +161,7 @@ export default function MusicPage() {
       setError('先粘贴 QQ 音乐歌单链接或 ID');
       return;
     }
-    if (await act(() => musicPlayPlaylist(value))) setPlaylistRef('');
+    if (await act(() => musicPlayPlaylist(value, priority))) setPlaylistRef('');
   }
 
   async function handleCreatePlaylist(): Promise<void> {
@@ -326,6 +327,15 @@ export default function MusicPage() {
           <button type="button" className="ghost" disabled={disabled} onClick={() => void act(() => musicStop())}>
             停止
           </button>
+          <label className="row checkbox music-priority">
+            <input
+              type="checkbox"
+              checked={priority}
+              disabled={disabled}
+              onChange={(e) => setPriority(e.target.checked)}
+            />
+            <span>插队到下一首</span>
+          </label>
         </div>
 
         <div className="row music-form">

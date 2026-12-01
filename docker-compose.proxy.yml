@@ -1,0 +1,34 @@
+# 可选：宿主机代理只监听 127.0.0.1 时，用这个 TCP 桥让 bot 经 Docker 网桥访问它。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d --build
+# 先在 .env 里把 PROXY_BRIDGE_BIND 填成 Docker 网桥网关；不要填公网地址。
+services:
+  proxy:
+    # 复用 bot 构建出的镜像；若 compose 项目名不是 dc-ai-bot，用 BOT_IMAGE 指定实际镜像名。
+    image: ${BOT_IMAGE:-dc-ai-bot-bot:latest}
+    container_name: dc-ai-bot-proxy
+    network_mode: host
+    entrypoint: ["node", "/proxy-bridge.cjs"]
+    environment:
+      PROXY_BRIDGE_BIND: "${PROXY_BRIDGE_BIND:?请设置 PROXY_BRIDGE_BIND 为 Docker 网桥网关地址}"
+      PROXY_BRIDGE_PORT: "${PROXY_BRIDGE_PORT:-7891}"
+      PROXY_BRIDGE_TARGET_HOST: "${PROXY_BRIDGE_TARGET_HOST:-127.0.0.1}"
+      PROXY_BRIDGE_TARGET_PORT: "${PROXY_BRIDGE_TARGET_PORT:-7890}"
+    volumes:
+      - ./proxy-bridge.cjs:/proxy-bridge.cjs:ro
+    restart: unless-stopped
+    mem_limit: 64m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  bot:
+    depends_on:
+      - proxy
+    environment:
+      # Node 22 的 EnvHttpProxyAgent：fetch 与全局 WebSocket 都走这个代理。
+      NODE_OPTIONS: --use-env-proxy
+      HTTP_PROXY: "http://${PROXY_BRIDGE_BIND:?请设置 PROXY_BRIDGE_BIND 为 Docker 网桥网关地址}:${PROXY_BRIDGE_PORT:-7891}"
+      HTTPS_PROXY: "http://${PROXY_BRIDGE_BIND:?请设置 PROXY_BRIDGE_BIND 为 Docker 网桥网关地址}:${PROXY_BRIDGE_PORT:-7891}"
+      NO_PROXY: "localhost,127.0.0.1,proxy,pg-relay,caddy,bot"

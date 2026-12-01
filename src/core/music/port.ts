@@ -37,6 +37,8 @@ export interface MusicAction {
   shuffle?: boolean;
   /** mode：循环方式；play / playlist 也可携带，先切换再播放。 */
   repeat?: MusicRepeatMode;
+  /** play / playlist：true = 插到当前歌之后，下一首播放；不打断正在播放的歌。 */
+  priority?: boolean;
 }
 
 export interface MusicOutcome {
@@ -107,8 +109,10 @@ export interface MusicPort {
   leave(): Promise<MusicOutcome>;
   skip(): Promise<MusicOutcome>;
   stop(): Promise<MusicOutcome>;
-  play(query: string): Promise<MusicOutcome>;
-  playPlaylist(ref: string): Promise<MusicOutcome>;
+  /** priority=true 时插到当前歌之后，下一首播放。 */
+  play(query: string, priority?: boolean): Promise<MusicOutcome>;
+  /** priority=true 时整份歌单插到当前歌之后。 */
+  playPlaylist(ref: string, priority?: boolean): Promise<MusicOutcome>;
   /** 切换随机 / 循环；只传要改的字段。 */
   setMode(shuffle?: boolean, repeat?: MusicRepeatMode): Promise<MusicOutcome>;
 

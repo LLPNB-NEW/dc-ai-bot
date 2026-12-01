@@ -397,18 +397,18 @@ describe('PUT /api/summaries', () => {
     expect((await jsonOf(asString))['coveredUntilId']).toBe(ids[0]);
   });
 
-  it('BAD_SUMMARY：空串、全空白与超 8000 字；8000 字本身放行', async () => {
+  it('BAD_SUMMARY：空串与全空白被拒；超长正文不再设上限', async () => {
     const { app, cookie } = await setup();
-    const rejected = ['', '   ', 'x'.repeat(8001)];
+    const rejected = ['', '   '];
     for (const summary of rejected) {
       const res = await send(app, 'PUT', '/api/summaries', { guildId: GUILD, channelId: CHANNEL, summary, coveredUntilId: 0 }, cookie);
       expect(res.status).toBe(400);
       expect(await jsonOf(res)).toEqual({ error: 'BAD_SUMMARY' });
     }
 
-    const boundary = await send(app, 'PUT', '/api/summaries', { guildId: GUILD, channelId: CHANNEL, summary: 'x'.repeat(8000), coveredUntilId: 0 }, cookie);
-    expect(boundary.status).toBe(200);
-    expect(String((await jsonOf(boundary))['summary'])).toHaveLength(8000);
+    const long = await send(app, 'PUT', '/api/summaries', { guildId: GUILD, channelId: CHANNEL, summary: 'x'.repeat(20000), coveredUntilId: 0 }, cookie);
+    expect(long.status).toBe(200);
+    expect(String((await jsonOf(long))['summary'])).toHaveLength(20000);
   });
 
   it('BAD_COVERED_UNTIL：负数、非整数、超过该频道最大 id', async () => {

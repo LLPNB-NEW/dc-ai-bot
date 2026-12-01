@@ -44,6 +44,7 @@ export default defineConfig({
     setupFiles: ['./test/setup.ts'],
     // Node 专属测试要真磁盘与 node:sqlite，workerd 池里连 node:os/node:sqlite 都解析不了，
     // 放在这里只会变成「整套 suite 加载失败」；它们由 vitest.node.config.ts（npm run test:node）真跑
-    exclude: [...configDefaults.exclude, 'test/node.*.test.ts', 'test/*.node.test.ts'],
+    // .agents 是 DSH 子代理的临时 worktree，里面的旧副本不能被当成测试文件重复跑
+    exclude: [...configDefaults.exclude, '.agents/**', 'test/node.*.test.ts', 'test/*.node.test.ts'],
   },
 });

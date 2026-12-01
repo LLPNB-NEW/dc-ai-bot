@@ -180,11 +180,10 @@ const DEFAULT_LOG_LIMIT = 200;
 const MIN_LOG_LIMIT = 1;
 const MAX_LOG_LIMIT = 500;
 
-/** §25.4：「最近消息」缺省 50 条、上限 200；正文 1..8000 字（模型侧 4000，手写留一倍余量）；
+/** §25.4：「最近消息」缺省 50 条、上限 200；正文只要求非空，不再设长度上限；
  * regenerate 的 detail 只回前 300 字，整段堆栈不往前端塞 */
 const DEFAULT_SUMMARY_MESSAGE_LIMIT = 50;
 const MAX_SUMMARY_MESSAGE_LIMIT = 200;
-const MAX_SUMMARY_CHARS = 8000;
 const MAX_SUMMARY_DETAIL_CHARS = 300;
 const MAX_SUMMARY_MODEL_CHARS = 200;
 
@@ -3035,9 +3034,9 @@ export function createAdminApp(deps: AdminAppDeps): Hono {
     const key = readChannelKey(readString(body, 'guildId'), readString(body, 'channelId'));
     if (key === null) return c.json({ error: 'BAD_CHANNEL_KEY' }, 400);
 
-    // §25.4：trim 后 1..8000；空白正文等于「留个空摘要」，注入侧会当成没有记忆，直接拒
+    // §25.4：只拒空白正文；长度不设上限，手写多长就原样保存、原样注入
     const summary = (readString(body, 'summary') ?? '').trim();
-    if (summary.length < 1 || summary.length > MAX_SUMMARY_CHARS) return c.json({ error: 'BAD_SUMMARY' }, 400);
+    if (summary.length < 1) return c.json({ error: 'BAD_SUMMARY' }, 400);
 
     const coveredUntilId = readCoveredUntilId(body['coveredUntilId']);
     if (coveredUntilId === null) return c.json({ error: 'BAD_COVERED_UNTIL' }, 400);

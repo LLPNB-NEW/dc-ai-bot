@@ -253,6 +253,7 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
       'action',
       'channelId',
       'playlist',
+      'priority',
       'query',
       'repeat',
       'shuffle',
@@ -311,5 +312,17 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
     expect(
       musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'mode', repeat: 'random', shuffle: 'yes' }))]),
     ).toEqual({ action: 'mode' });
+  });
+
+  it('解析 priority：true 与 false 都保留，非布尔忽略', () => {
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', priority: true }))]),
+    ).toEqual({ action: 'play', query: '晴天', priority: true });
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'playlist', playlist: '123', priority: false }))]),
+    ).toEqual({ action: 'playlist', playlist: '123', priority: false });
+    expect(
+      musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', priority: 'yes' }))]),
+    ).toEqual({ action: 'play', query: '晴天' });
   });
 });

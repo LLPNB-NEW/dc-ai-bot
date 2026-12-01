@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildIdentityBlock, createChatService } from '../src/core/chat/service';
+import { buildIdentityBlock, createChatService, renderLocationBlock } from '../src/core/chat/service';
 import type { ChatServiceDeps } from '../src/core/chat/service';
 import type { LlmChunk, LlmProvider, LlmRequest, ProviderRuntime, TurnContext } from '../src/core/types';
 
@@ -52,6 +52,12 @@ describe('buildIdentityBlock', () => {
 
   it('user_id 缺失时省略括号但仍保留身份', () => {
     expect(buildIdentityBlock({ ...CHANNEL_CTX, userId: '' }, DATE)).toContain('和你说话的是 小明；这里：');
+  });
+
+  it('地点块只报服务器和频道；私聊或空名字时不出现', () => {
+    expect(renderLocationBlock(CHANNEL_CTX)).toBe('【当前对话】这里：示例服务器 · 闲聊2。');
+    expect(renderLocationBlock(DM_CTX)).toBe('');
+    expect(renderLocationBlock({ ...CHANNEL_CTX, guildName: '  ', channelName: '' })).toBe('');
   });
 
   it('日期缺失时省略「今天」', () => {
@@ -129,7 +135,7 @@ describe('buildIdentityBlock', () => {
     const system = requests[0]?.system ?? '';
     // 有预设段时身份块整段不出现（§52）：角色卡自己交代了「我是谁、这是谁在说话」
     expect(system.startsWith('你是写死名字的示例角色')).toBe(true);
-    expect(system).not.toContain('【当前对话】');
-    expect(system).not.toContain('这里：示例服务器 · 闲聊2');
+    expect(system).not.toContain('和你说话的是');
+    expect(system).toContain('【当前对话】这里：示例服务器 · 闲聊2。');
   });
 });

@@ -298,6 +298,10 @@ export function musicToolDefinition(description: string): ChatTool {
             enum: ['off', 'one', 'all'],
             description: 'mode 时的循环方式；one 单曲循环，all 列表循环，off 不循环',
           },
+          priority: {
+            type: 'boolean',
+            description: 'play / playlist 时是否插队到下一首；用户说“插队”“优先放”时用 true',
+          },
         },
         required: ['action'],
       },
@@ -356,12 +360,14 @@ export function musicActionOf(calls: readonly ChatToolCall[]): MusicAction | nul
   const channelId = readActionField(record, 'channelId');
   const shuffle = readBooleanField(record, 'shuffle');
   const repeat = readRepeatField(record);
+  const priority = readBooleanField(record, 'priority');
   const result: MusicAction = { action };
   if (query !== '') result.query = query;
   if (playlist !== '') result.playlist = playlist;
   if (channelId !== '') result.channelId = channelId;
   if (shuffle !== undefined) result.shuffle = shuffle;
   if (repeat !== undefined) result.repeat = repeat;
+  if (priority !== undefined) result.priority = priority;
   return result;
 }
 

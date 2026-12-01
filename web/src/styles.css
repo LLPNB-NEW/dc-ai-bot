@@ -2248,6 +2248,12 @@ fieldset.fallbacks legend {
   margin: 0;
 }
 
+.actions.music-actions .row.checkbox.music-priority {
+  margin: 0 0 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .music-current {
   margin: 0 0 16px;
   font-size: 15px;

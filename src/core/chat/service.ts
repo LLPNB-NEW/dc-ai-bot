@@ -255,6 +255,14 @@ function wantsShuffle(text: string): boolean {
   return /随机/.test(body);
 }
 
+/** 用户原话里的插队意图；否定说法优先判否，避免「不要插队」反而插队 */
+function wantsPriority(text: string): boolean {
+  const body = text.trim();
+  if (body === '') return false;
+  if (/(?:不要|不用|别|取消|关闭|关掉|停止)\s*(?:插队|优先播放|优先放)/.test(body)) return false;
+  return /插队|优先播放|优先放|下一首放/.test(body);
+}
+
 /** 商店给模型看的一行清单：只列上架的，价格与期限写清楚，避免模型自己编价格 */
 function formatAchievementShop(items: readonly ShopItem[]): string {
   const list = items.filter((item) => item.enabled).slice(0, 10);
@@ -414,6 +422,14 @@ export function renderPlatformBlock(ctx: TurnContext): string {
     return '【平台】本轮对话发生在 ' + where + '（不是 QQ）。';
   }
   return '';
+}
+
+/** 只报地点，不报「你是谁」：预设已经交代了角色时，身份块会整段省略（§52），
+ * 但服务器名和频道名是当前场景的事实，仍要单独给模型。 */
+export function renderLocationBlock(ctx: TurnContext): string {
+  const place = [ctx.guildName.trim(), ctx.channelName.trim()].filter((part) => part !== '');
+  if (place.length === 0) return '';
+  return '【当前对话】这里：' + place.join(' · ') + '。';
 }
 
 /** 消息落库时的平台种类：Discord 私聊没有可绑定的 link，按空 guildId 单独记 */
@@ -1391,6 +1407,15 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
             ),
           )
         : '';
+    // 预设存在时身份块会被 §52 省略，但地点仍是事实；这一段不进身份块，单独补。
+    // 没有预设时身份块通常已经带了地点；只有自定义身份模板漏掉服务器或频道时才补，避免重复。
+    const locationBlock = renderLocationBlock(ctx);
+    const placeParts = [ctx.guildName.trim(), ctx.channelName.trim()].filter((part) => part !== '');
+    const identityHasPlace = placeParts.every((part) => identityBlock.includes(part));
+    const legacyLocation =
+      locationBlock === '' || identityHasPlace
+        ? ''
+        : (identityBlock === '' ? '' : '\n\n') + locationBlock;
     // 库里永久保留全部历史；注入侧只由条数决定，更早的内容由累积记忆兜底（§31）。
     // 世界书要按「最近几条原文」判触发，所以历史比 system 早读一步
     const history = await conversations.loadAll(key);
@@ -1461,6 +1486,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       presetHead +
       worldAfterPart +
       identityBlock.replace(/^\n+/, '') +
+      legacyLocation +
       mentionRule +
       renderReactionGuide(guide.prompt) +
       voiceHint +
@@ -1474,7 +1500,11 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     // 线上形状与酒馆那条重放一致；唯一例外是平台锚点（§84），它不是预设内容，必须留在 system 天头。
     // 上下文 system 是另一份固定文案，上面那一整串段落除平台锚点外一个都不在里面 —— 包括【语音】段，
     // 结果就是线上（mode=context）永远等不到 [[voice]]。按需把它接在这份 system 末尾。
-    const system = contextToolMode ? platformHeadPart + CONTEXT_TOOL_SYSTEM + voiceHint : legacySystem;
+    // 上下文模式的 system 很短，地点块也跟着它走：描述体可能因为长记忆被上游截断，system 不会。
+    const contextLocation = locationBlock === '' ? '' : locationBlock + '\n\n';
+    const system = contextToolMode
+      ? platformHeadPart + contextLocation + CONTEXT_TOOL_SYSTEM + voiceHint
+      : legacySystem;
     // 工具定义只跟着 system 走：预设点名 story_reply 才有一条，其余频道是空数组（请求体里连键都没有）
     // 画图/音频工具只在上下文工具模式给：普通模式不解析 tool_calls，发了它模型真去调就会变成空回。
     // 门控看预设正文——上下文模式下它在描述体里、不在 system 里，所以两个段落都要扫
@@ -1558,7 +1588,9 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     const contextReplyFields: Pick<LlmRequest, 'tools' | 'toolChoice'> = contextToolMode
       ? { tools: replyOnlyTools(), toolChoice: 'auto' }
       : {};
-    const contextReplySystem = contextToolMode ? platformHeadPart + CONTEXT_REPLY_SYSTEM_PREFIX + contextBody : '';
+    const contextReplySystem = contextToolMode
+      ? platformHeadPart + contextLocation + CONTEXT_REPLY_SYSTEM_PREFIX + contextBody
+      : '';
     // 一轮里同一个人只许 @ 一次：开头那个前缀算一次，正文里第一次出现的标签也算一次。
     // 名字从整个频道的全部历史里找（不只注入窗口那 50 条），很久没说话的人也能换出名字
     const mentionNames = buildMentionNames([...history, turnUser]);
@@ -1705,6 +1737,15 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
             ) {
               musicAction = { ...musicAction, shuffle: true };
             }
+            // 同理：用户说「插队」而模型只给了 play/playlist 时，补到下一首。
+            if (
+              musicAction !== null &&
+              musicAction.priority === undefined &&
+              (musicAction.action === 'play' || musicAction.action === 'playlist') &&
+              wantsPriority(ctx.userText)
+            ) {
+              musicAction = { ...musicAction, priority: true };
+            }
             if (musicAction !== null && deps.music !== undefined) {
               try {
                 musicOutcome = await deps.music.execute(ctx.guildId, musicAction);
@@ -1718,6 +1759,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
                 '音乐工具 action=' + musicAction.action +
                 ' shuffle=' + (musicAction.shuffle === undefined ? '-' : String(musicAction.shuffle)) +
                 ' repeat=' + (musicAction.repeat ?? '-') +
+                ' priority=' + (musicAction.priority === undefined ? '-' : String(musicAction.priority)) +
                 ' query=' + (musicAction.query === undefined ? '-' : musicAction.query.slice(0, 120)) +
                 ' playlist=' + (musicAction.playlist === undefined ? '-' : musicAction.playlist.slice(0, 120)) +
                 ' ok=' + String(musicOutcome.ok);

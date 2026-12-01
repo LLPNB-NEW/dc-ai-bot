@@ -1,4 +1,5 @@
 # 公网只有 Caddy 一个入口：它占 80/443 做 TLS 终结，bot 的 8787 不出 compose 默认网络
+# 需要宿主机代理时，再叠加 docker-compose.proxy.yml（见 docs/hosting.md §3.3）。
 services:
   bot:
     build:

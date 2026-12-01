@@ -24,6 +24,11 @@ function readText(body: Record<string, unknown>, key: string): string | undefine
   return typeof value === 'string' ? value.trim() : undefined;
 }
 
+function readFlag(body: Record<string, unknown>, key: string): boolean | undefined {
+  const value = body[key];
+  return typeof value === 'boolean' ? value : undefined;
+}
+
 function badRequest(c: Context): Response {
   return c.json({ error: 'BAD_REQUEST' }, 400);
 }
@@ -116,7 +121,8 @@ export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): vo
     if (body === null) return badRequest(c);
     const query = readText(body, 'query');
     if (query === undefined || query === '') return badRequest(c);
-    return outcome(c, await music.play(query));
+    if ('priority' in body && readFlag(body, 'priority') === undefined) return badRequest(c);
+    return outcome(c, await music.play(query, readFlag(body, 'priority') === true));
   });
 
   app.post('/api/music/playlist', async (c) => {
@@ -125,7 +131,8 @@ export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): vo
     if (body === null) return badRequest(c);
     const ref = readText(body, 'ref');
     if (ref === undefined || ref === '') return badRequest(c);
-    return outcome(c, await music.playPlaylist(ref));
+    if ('priority' in body && readFlag(body, 'priority') === undefined) return badRequest(c);
+    return outcome(c, await music.playPlaylist(ref, readFlag(body, 'priority') === true));
   });
 
   app.get('/api/music/playlists', async (c) => {

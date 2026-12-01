@@ -49,12 +49,12 @@ function fakeMusic(calls: string[], overrides: Partial<MusicPort> = {}): MusicPo
       calls.push('mode:' + String(shuffle) + ':' + String(repeat));
       return outcome('已切换');
     },
-    play: async (query) => {
-      calls.push('play:' + query);
+    play: async (query, priority) => {
+      calls.push('play:' + query + (priority === true ? ':priority' : ''));
       return outcome('正在播放：' + query);
     },
-    playPlaylist: async (ref) => {
-      calls.push('playlist:' + ref);
+    playPlaylist: async (ref, priority) => {
+      calls.push('playlist:' + ref + (priority === true ? ':priority' : ''));
       return outcome('已加入歌单');
     },
     createPlaylist: async (name, source) => {
@@ -215,6 +215,27 @@ describe('音乐控制卡 HTTP：状态与操作', () => {
     expect(calls).toEqual(['play:晴天', 'join:voice-1', 'join:undefined', 'skip', 'stop']);
   });
 
+  it('插队标志原样交给点歌与歌单端口', async () => {
+    const calls: string[] = [];
+    const app = makeApp(fakeMusic(calls));
+
+    const play = await app.request('/api/music/play', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ query: '晴天', priority: true }),
+    });
+    expect(play.status).toBe(200);
+
+    const playlist = await app.request('/api/music/playlist', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ ref: 'pl_1', priority: false }),
+    });
+    expect(playlist.status).toBe(200);
+
+    expect(calls).toEqual(['play:晴天:priority', 'playlist:pl_1']);
+  });
+
   it('随机与循环模式把布尔值和枚举原样交给端口', async () => {
     const calls: string[] = [];
     const app = makeApp(fakeMusic(calls));
@@ -302,7 +323,9 @@ describe('音乐控制卡 HTTP：状态与操作', () => {
     const cases: Array<[string, string, string | undefined]> = [
       ['POST', '/api/music/join', JSON.stringify({ channelId: '  ' })],
       ['POST', '/api/music/play', JSON.stringify({})],
+      ['POST', '/api/music/play', JSON.stringify({ query: '晴天', priority: 'yes' })],
       ['POST', '/api/music/playlist', JSON.stringify({ ref: '' })],
+      ['POST', '/api/music/playlist', JSON.stringify({ ref: 'pl_1', priority: 1 })],
       ['POST', '/api/music/playlists', JSON.stringify({ name: '' })],
       ['POST', '/api/music/playlists/pl_1/songs', JSON.stringify({ query: '' })],
       ['POST', '/api/music/play', '{not json'],

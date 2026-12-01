@@ -51,6 +51,7 @@ import {
   type PanelEmbed,
 } from './panel';
 import { createDiscordRestClient, sendChannelFile, type ChannelRestOptions, type DiscordRestClient } from './rest';
+import { createNameResolver, type NameResolver } from '../gateway/names';
 import { resolveBotDisplayName } from './bot-name';
 import { maybeSendVoice } from './voice-reply';
 import { readSignatureHeaders, verifyEd25519Signature } from './verify';
@@ -329,6 +330,7 @@ interface HandlerRuntime {
   limits: Required<InteractionHandlerLimits>;
   clock: Clock;
   log: (message: string, error?: unknown) => void;
+  names: NameResolver;
 }
 
 function scopeChain(interaction: DiscordInteraction): ScopedKey[] {
@@ -412,18 +414,24 @@ async function handleModelSet(
   return '已设置本频道模型：' + provider + ' / ' + model;
 }
 
-function buildTurnContext(runtime: HandlerRuntime, interaction: DiscordInteraction, userText: string): TurnContext {
+async function buildTurnContext(runtime: HandlerRuntime, interaction: DiscordInteraction, userText: string): Promise<TurnContext> {
   const user = interaction.member?.user ?? interaction.user;
+  const guildId = interaction.guild_id ?? '';
+  const channelId = interaction.channel_id ?? '';
+  // 交互 payload 不带名称；/chat 已经先 deferred 再 waitUntil，这里多两次 REST 不会碰到 3 秒 ACK。
+  const [guildName, channelName] =
+    guildId === ''
+      ? ['', '']
+      : await Promise.all([runtime.names.guildName(guildId), runtime.names.channelName(channelId)]);
   return {
-    guildId: interaction.guild_id ?? '',
-    channelId: interaction.channel_id ?? '',
+    guildId,
+    channelId,
     platform: 'discord',
     platformKind: 'discord_channel',
     userId: user?.id ?? '',
     userName: interaction.member?.nick ?? user?.global_name ?? user?.username ?? '未知用户',
-    // 交互 payload 不带名称，取名称需要额外 REST 调用（3 秒预算内不值得）
-    guildName: '',
-    channelName: '',
+    guildName,
+    channelName,
     botName: runtime.deps.botName ?? DEFAULT_BOT_NAME,
     userText,
   };
@@ -550,7 +558,7 @@ async function runChat(
   });
 
   try {
-    const context = buildTurnContext(runtime, interaction, prompt);
+    const context = await buildTurnContext(runtime, interaction, prompt);
     // §64：与网关同一条规则，群里挂的是服务器昵称；取不到就留 deps 给的常量
     const botDisplayName = await resolveBotDisplayName(
       {
@@ -597,6 +605,11 @@ function createRuntime(deps: InteractionHandlerDeps): HandlerRuntime {
     log: deps.log ?? ((message, error) => {
       if (error === undefined) console.warn(message);
       else console.error(message, error);
+    }),
+    names: createNameResolver({
+      botToken: deps.botToken ?? '',
+      apiBase: deps.apiBase,
+      fetch: deps.fetch,
     }),
   };
 }

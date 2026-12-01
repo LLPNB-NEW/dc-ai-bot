@@ -542,6 +542,31 @@ describe('服务器昵称（§64）', () => {
     expect(spy.contexts).toHaveLength(1);
     expect(spy.contexts[0].botName).toBe('示例角色');
   });
+
+  it('/chat 的 ctx 带 REST 取到的服务器名与频道名', async () => {
+    resetBotNameCache();
+    const spy = createChat(async () => turnResult('回复'));
+    const fetchStub = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = /\/guilds\/[^/]+\/members\//.test(url)
+        ? { nick: '示例角色', user: { username: '示例机器人' } }
+        : url.includes('/guilds/')
+          ? { name: '测试服务器' }
+          : url.includes('/channels/')
+            ? { name: '测试频道' }
+            : { id: 'message-1' };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    const { handler } = makeHandler(spy.chat, createFakeClock(), { fetch: fetchStub });
+    const { ctx, pending } = createContext();
+
+    await handler(await signedRequest(commandPayload('chat', [{ name: 'prompt', type: 3, value: '你好' }])), ctx);
+    await Promise.all(pending);
+
+    expect(spy.contexts).toHaveLength(1);
+    expect(spy.contexts[0].guildName).toBe('测试服务器');
+    expect(spy.contexts[0].channelName).toBe('测试频道');
+  });
 });
 describe('成就与雪花命令', () => {
   const profile: AchievementProfile = {

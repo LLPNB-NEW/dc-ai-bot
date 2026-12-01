@@ -49,7 +49,8 @@ export interface QqMusicOptions {
 
 type Quality = 'M800' | 'M500' | 'C400';
 
-const SEARCH_URL = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
+// client_search_cp 从 2026-12 起对正常请求也返回 HTTP 500；search_for_qq_cp 返回同一份结构。
+const SEARCH_URL = 'https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp';
 const PLAYLIST_URL = 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg';
 const VKEY_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const USER_AGENT =

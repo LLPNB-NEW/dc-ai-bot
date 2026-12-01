@@ -1537,7 +1537,7 @@ export interface SummaryStore {
 ### 25.4 校验与错误码
 
 - `guildId` / `channelId`：非空且 `/^\d{1,32}$/`，否则 400 `BAD_CHANNEL_KEY`。
-- `summary`：`trim()` 后长度 1..8000，否则 400 `BAD_SUMMARY`（8000 只是后台手写输入的安全上限；注入侧不再有预算，存多少就进多少，§93）。
+- `summary`：`trim()` 后必须非空，否则 400 `BAD_SUMMARY`；不再设长度上限，存多少就原样注入多少（§93）。
 - `coveredUntilId`：非负整数（同时接受纯数字串：后台数字输入框天然回字符串），且 **≤ 该频道当前最大 `messages.id`**，否则 400 `BAD_COVERED_UNTIL`（允许 0 = 从头重算）。超上界必须拒：游标越过最新消息后，自动总结会长期不触发，且日志里看不出原因。空串、小数、负号一律拒。
 - `PUT` 的 `updatedAt` 由服务端取当前时刻，**不接受客户端时间**。
 - `POST /api/summaries/regenerate`：没注入 `summarizeChannel` → 501 `SUMMARY_UNAVAILABLE`；`summarize` 抛错 → 502 `{ error: 'SUMMARY_FAILED', detail }`（`detail` 截前 300 字）；`summarize` 返回 null（无素材）→ 409 `{ error: 'NO_SUMMARY_MATERIAL', outcome: null }`。
@@ -4277,29 +4277,32 @@ const identityBlock =
 
 ### 53.3 现在的 system 顺序
 
-`src/core/chat/service.ts:1153-1162` 的拼接没变（仍是同一串加法），变的是第 2 项什么时候非空——`identity-off-1` 起它只在 `promptParts.before === ''` 时才是身份块（`src/core/chat/service.ts:1126-1136`）：
+`src/core/chat/service.ts:1153-1162` 的拼接没变（仍是同一串加法），变的是第 2 项什么时候非空——`identity-off-1` 起它只在 `promptParts.before === ''` 时才是身份块（`src/core/chat/service.ts:1126-1136`）；`bot-names-1` 又在其后补了第 3 项地点块：
 
 1. `presetHead`——预设 `before` 段，`src/core/chat/service.ts:1145` 给整段后面补 `\n\n`；
 2. `identityBlock.replace(/^\n+/, '')`——**只在没有任何前置预设段时非空**，有 `before` 段时是空串；
-3. `mentionRule`（@ 提及规则）；
-4. `renderReactionGuide(guide.prompt)`——表情规则；
-5. `renderVoiceHint(ctx.voiceHint)`——语音提示段（只有 `mode = 1`）；
-6. `renderEmojiBlock(ctx.customEmojis)`——自定义表情清单；
-7. `renderReactionTargets(ctx.reactionTargets)`——可贴表情消息；
-8. `worldPart`——世界书（自带两个前导换行）；
-9. `presetAfter`——预设 `after` 段，`system` 的最后一块。
+3. `legacyLocation`——`bot-names-1` 起的地点块：有预设、身份块被省略时仍报「服务器 · 频道」；没有预设且身份块已经带了地点时不重复；
+4. `mentionRule`（@ 提及规则）；
+5. `renderReactionGuide(guide.prompt)`——表情规则；
+6. `renderVoiceHint(ctx.voiceHint)`——语音提示段（只有 `mode = 1`）；
+7. `renderEmojiBlock(ctx.customEmojis)`——自定义表情清单；
+8. `renderReactionTargets(ctx.reactionTargets)`——可贴表情消息；
+9. `worldPart`——世界书（自带两个前导换行）；
+10. `presetAfter`——预设 `after` 段，`system` 的最后一块。
 
-所以正常情况（有预设段、`identityBlock` 是空串）实际看到的是：**预设段 → 【提及】规则 → 【表情】规则 → 语音提示段（仅模式 1）→ 自定义表情清单 → 可贴表情消息 → 世界书 → `after` 段**。身份块只在没有任何前置段时插在预设段之后——那时 `presetHead` 也是空串，它其实就是天头第一块；`src/core/chat/service.ts:1147` 的 `replace(/^\n+/, '')` 仍保留，因为身份行自带两个前导换行，只有它真当天头时才需要削掉。
+所以正常情况（有预设段、`identityBlock` 是空串）实际看到的是：**预设段 → 地点块 → 【提及】规则 → 【表情】规则 → 语音提示段（仅模式 1）→ 自定义表情清单 → 可贴表情消息 → 世界书 → `after` 段**。身份块只在没有任何前置段时插在预设段之后——那时 `presetHead` 也是空串，它其实就是天头第一块；`src/core/chat/service.ts:1147` 的 `replace(/^\n+/, '')` 仍保留，因为身份行自带两个前导换行，只有它真当天头时才需要削掉。
 
 ### 53.4 行为边界
 
 - 身份块**没有删**：仍可分层（channel > guild > global）、仍可在后台编辑（`prompt_defaults` 的 `identity` key）、仍走 `resolveIdentityBlock`（`src/core/chat/service.ts:334`）、仍是同一份模板。
+- `bot-names-1` 起，身份块被省略**不等于地点消失**：`renderLocationBlock` 会把「【当前对话】这里：服务器 · 频道。」单独拼在预设段之后；没有预设时身份块通常已经带了地点，只有自定义身份模板漏掉名字时才补，避免重复。
+- 上下文工具模式（§55）另有一份很短的 `system`：`bot-names-2` 起地点块也放在这份 `system` 天头，而不是只放在可能被长记忆顶到上游截断的 `context` 描述体里。
 - 它只在「这一轮没有任何前置预设段」时兜底出现，例如某层只配了 `after` 段、又没配 fallback 文案（此时 `promptParts.before === ''`）。
 - 默认配置（三层都空 → 代码内置 `DEFAULT_PROMPT`，`src/core/prompt/resolver.ts:5`）有 `before` 段（`基本设定`），所以线上实际不会出现身份块；想看兜底，得把三层的 `before` 段全删掉。
 - 后台文案同步改成同一条口径（`web/src/pages/PromptsPage.tsx:1057`、`:1071`）：「兜底用的身份块：只在这一轮没有任何前置预设段时才出现（有角色卡就不需要它）」；placeholder 是「留空 = 用代码内置：身份块用代码生成的那份（只在没有前置预设段时出现，保存后覆盖这一层）」。
 - 迁移：没有新的，`migrations/` 末尾仍是 `0029_world_books.sql`、共 29 个，升级这一版是 `applied=0 skipped=29`。
 - 其余全部沿 §52：摘要仍跟着本轮 user 消息、深度注入仍只动 `messages`；`systemLen` 仍不含摘要，这一版起也不含身份块（有预设段时整块不出现），判据见 `docs/operations.md` §34.4。
-- 测试同步：`test/chat.identity.test.ts:130-132` 改成断言 `system` 不含【当前对话】；`test/chat.prompt-defaults.test.ts` 的套件改名「run 身份块（只在没有预设段时兜底）」，6 例（有预设段时三层身份块都不进 `system`；预设段为空时照旧分层；只配收尾段时身份块兜底并排在收尾段前；等）；`test/chat.service.test.ts:714-718` 的 `platformHead()` 不再拼 `buildIdentityBlock`；`test/chat.summary.test.ts:479-483` 同步。
+- 测试同步：`test/chat.identity.test.ts:130-132` 改成断言 `system` 不含「和你说话的是」但含地点块「【当前对话】这里：示例服务器 · 闲聊2。」；`test/chat.prompt-defaults.test.ts` 的套件改名「run 身份块（只在没有预设段时兜底）」，6 例（有预设段时三层身份块都不进 `system`；预设段为空时照旧分层；只配收尾段时身份块兜底并排在收尾段前；等）；`test/chat.service.test.ts:714-718` 的 `platformHead()` 不再拼 `buildIdentityBlock`；`test/chat.summary.test.ts:479-483` 同步。
 
 ### 53.5 代码地图
 
@@ -4456,6 +4459,8 @@ const identityBlock =
 3. 长期记忆摘要块；
 4. `budgetedHistory(kept)`——最近历史的署名行；
 5. 本轮用户行——时刻 + 名字 + 原话，**永远最后一段**。
+
+`bot-names-2` 起地点块不再放描述体，而是放进上下文模式那个很短的 `system` 天头（`renderLocationBlock`）：描述体可能被长记忆顶到上游截断，`system` 不会；描述体保持原来的五段。
 
 `budgetedHistory`（`context-tool.ts:48-63`）的规则：入参旧→新，从末尾往前累加；行间那个换行也按 1 个字符计入预算（`:57-59`）；超预算立即停（更早的内容交给长期记忆摘要兜底）；返回仍是旧→新（时间线不能倒）；空行跳过、不占预算也不进结果；单行就超预算时返回空串。
 
@@ -4761,7 +4766,7 @@ export interface ToolCallDelta {
 
 ### 59.4 补交付请求形状
 
-首回合不变：`contextBody`（`src/core/chat/service.ts:1227`）＝预设 before + after + 摘要 + `budgetedHistory(8000 字)` + 本轮那一行。补交付那一发只换两样东西：
+首回合不变：`contextBody`（`src/core/chat/service.ts:1227`）＝预设 before + after + 摘要 + `budgetedHistory(8000 字)` + 本轮那一行；地点块 `bot-names-2` 起在上下文模式的 `system` 天头。补交付那一发只换两样东西：
 
 | 字段 | 补交付那一发 |
 | --- | --- |
@@ -6511,7 +6516,7 @@ Discord 的消息解析与落库本来就把 `referenced_message` 的全文写�
 
 ### 93.1 需求与边界
 
-用户要求「把记忆注入预算改成没有限制」：长期记忆累积到多少段、多少字，就全部进这一轮提示词，不再按频道配置截断，也不再保留「预算」这个概念。范围只限**注入侧**：最近原文条数、自动总结阈值、摘要单段 8000 字的手写输入上限都不变。
+用户要求「把记忆注入预算改成没有限制」：长期记忆累积到多少段、多少字，就全部进这一轮提示词，不再按频道配置截断，也不再保留「预算」这个概念。范围只限**注入侧**：最近原文条数、自动总结阈值、摘要单段 8000 字的手写输入上限都不变；其中摘要正文的 8000 字上限后来在 `summary-unlimited-1` 取消（§25.4）。
 
 ### 93.2 契约
 
@@ -6590,11 +6595,11 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 部署后必须执行 `npm run register` 重新 PUT 命令表（三条），否则 Discord 客户端可能仍显示 `/reset`；PUT 是整表覆盖，旧命令会随之消失。
 - 回滚：镜像退回 `commands-prune-1` 并在 `npm run register` 后恢复四条命令；数据库无变化（无新迁移，总数仍 45）。
 
-## 96. Discord 语音房点歌（music-natural-7，2026-11-24）
+## 96. Discord 语音房点歌（music-search-1，2026-12-01）
 
 ### 96.1 需求与边界
 
-在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能选频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
+在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、插队、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能选频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
 
 - 只在一个 guild 生效（`DISCORD_VOICE_GUILD_ID`）。默认语音频道仍由 `DISCORD_VOICE_CHANNEL_ID` 指定，但模型和后台都可以改到该 guild 里 bot 看得见的其他语音/舞台频道。
 - 歌曲来源是 QQ 音乐：单曲搜索与 vkey 播放地址、QQ 歌单链接/ID；另有 bot 自己的收藏歌单，存在本地 JSON 里。
@@ -6604,21 +6609,22 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 ### 96.2 判断与聊天链路
 
 - `src/core/music/port.ts`：平台无关的端口契约。`MusicPort` 只有 `available(guildId)`、`describe(guildId)`、`execute(guildId, action)` 给聊天用；`status/join/leave/skip/stop/play/playPlaylist/createPlaylist/addPlaylistSong/deletePlaylist/deletePlaylistSong` 给后台用。这个文件不 import `node:*` 或 `@discordjs/voice`，Workers 可以安全引用类型。
-- `src/core/chat/context-tool.ts`：`buildContextTools(body, musicDescription)` 在描述非空时追加 `music` 工具。参数是 `action`（`play/playlist/skip/stop/queue/now/join/leave/mode`）以及可选的 `query`、`playlist`、`channelId`、`shuffle`、`repeat`（`off/one/all`）；`musicActionOf(calls)` 负责解析，字符串字段 trim 后截到 500 字，`shuffle` 只认布尔值（`false` 也保留），`repeat` 只认三个枚举，坏 JSON 或非法 action 返回 `null`。`mode` 没带任何有效模式字段时仍返回 `{ action: 'mode' }`，由服务端给出可读的失败提示。工具描述只留「语音房音乐控制。」和实时状态，什么时候调用、参数怎么填由预设里的「点歌」段负责。
+- `src/core/chat/context-tool.ts`：`buildContextTools(body, musicDescription)` 在描述非空时追加 `music` 工具。参数是 `action`（`play/playlist/skip/stop/queue/now/join/leave/mode`）以及可选的 `query`、`playlist`、`channelId`、`shuffle`、`repeat`（`off/one/all`）、`priority`；`musicActionOf(calls)` 负责解析，字符串字段 trim 后截到 500 字，`shuffle` / `priority` 只认布尔值（`false` 也保留），`repeat` 只认三个枚举，坏 JSON 或非法 action 返回 `null`。`mode` 没带任何有效模式字段时仍返回 `{ action: 'mode' }`，由服务端给出可读的失败提示。工具描述只留「语音房音乐控制。」和实时状态，什么时候调用、参数怎么填由预设里的「点歌」段负责。
 - `src/core/chat/service.ts`：只有上下文工具模式（`channel_memory_settings.context_tool = 1`）且 `deps.music.available(ctx.guildId)` 成立时，才读取 `describe()` 并挂上 `music` 工具；system 不再写音乐提示，预设的「点歌」段随整份预设进入 `context` 工具描述。没接线、没配置或不是本服时，工具表与 system 与没有这个功能时逐字相同。
-- 执行顺序：第一段流结束后先解析 `music` 调用并执行 `execute()`；同一轮不再处理 `draw_image` / 音频工具，避免模型既点歌又画图。执行结果只写日志（`音乐工具 action=… shuffle=… repeat=… query=… playlist=… ok=…`），不直接当正文；参数会截到 120 字，足以判断模型到底传了什么。
+- 执行顺序：第一段流结束后先解析 `music` 调用并执行 `execute()`；同一轮不再处理 `draw_image` / 音频工具，避免模型既点歌又画图。执行结果只写日志（`音乐工具 action=… shuffle=… repeat=… priority=… query=… playlist=… ok=…`），不直接当正文；参数会截到 120 字，足以判断模型到底传了什么。
 - 若模型只调了 `music`、正文为空，会再补交付一次：第二次请求只带 `story_reply`，并把「系统已执行音乐操作：<结果>」作为提示，让主模型用角色口吻回应用户；第二次仍空时直接把执行结果当正文，保证不会落到空回重试而重复点歌。
 - 音乐操作失败不会炸掉回复：端口异常会转成可读的 `ok:false` 文案，聊天照常继续。
-- 随机意图兜底：模型偶尔把「随机播放这个歌单」只解析成 `action=playlist` 而漏掉 `shuffle`，歌单就按原顺序入队。现在只要调用是 `play` / `playlist` / `mode`、`shuffle` 未给出，且用户原话含「随机」，`src/core/chat/service.ts` 的 `wantsShuffle()` 就会补成 `shuffle=true`；原话里是「不要随机」「别随机」「关闭随机」这类否定说法时不补。
+- 随机意图兜底：模型偶尔把「随机播放这个歌单」只解析成 `action=playlist` 而漏掉 `shuffle`，歌单就按原顺序入队。现在只要调用是 `play` / `playlist` / `mode`、`shuffle` 未给出，且用户原话含「随机」，`src/core/chat/service.ts` 的 `wantsShuffle()` 就会补成 `shuffle=true`；原话里是「不要随机」「别随机」「关闭随机」这类否定说法时不补。插队同理：`priority` 未给出、调用是 `play` / `playlist`、且原话含「插队」「优先放」「下一首放」时，`wantsPriority()` 补成 `priority=true`；「不要插队」「别插队」等否定说法不补，模型明确给 `false` 时不覆盖。
 - 网关有自己的一份 ChatService：`src/workers/gateway/engine.ts` 的 `#handleMessage` 不经过 `src/node/main.ts` 的 `createRequestHandlers`，必须通过 `GatewayEngineHost.musicPort` 懒取 `MusicPort` 并传给 `createChatService({ music })`；`src/node/gateway.ts` 把 `NodeGatewayOptions.musicPort` 透传进 host，`src/node/main.ts` 用 `musicPort: () => music ?? undefined` 接上。漏了这一步，模型看不到 `music` 工具，预设里的兜底话术会让它回答「没有点歌插件」；`src/core/chat/service.ts` 的排障行有 `music=on/off` 可以确认这一轮到底有没有下发。
 
 ### 96.3 音乐服务与歌单
 
 - `src/node/music/service.ts`：`MusicService` 实现 `MusicPort`。固定 guild；默认频道取 `DISCORD_VOICE_CHANNEL_ID`，`join(channelId)` 可以换到任意可见语音频道（换频道先销毁旧连接）。`joinVoiceChannel({ selfDeaf: true, selfMute: false })`，`createAudioPlayer` 串行播放；ffmpeg 把 QQ 音乐流转成 Ogg/Opus（`-c:a libopus -b:a 96k -ar 48000 -ac 2 -f ogg`），`createAudioResource(..., { inputType: StreamType.OggOpus })` 直接交给语音连接。
-- 队列元素是 `{ song, url? }`：单曲点歌时立即解析播放地址，QQ 歌单批量入队时先留空，轮到再解析；每首歌带 generation，跳过之后旧解析结果不会继续 spawn 播放器。播完的曲目进 `history`；`repeat=all` 在队列播空后用 `history` 重排，随机模式下每轮重新洗牌；`repeat=one` 把刚播完的曲目放回队首；手动切歌的曲目只进历史，不会在单曲循环下原地重播。开启随机只洗还没播的队列，不打断当前曲目。队列空 5 分钟后自动退房；`stop` 清空队列、历史并退房。`skip` 走单独的 `skipPlayback()`，切歌时会临时跳过单曲循环。
+- 队列元素是 `{ song, url?, priority? }`：单曲点歌时立即解析播放地址，QQ 歌单批量入队时先留空，轮到再解析；每首歌带 generation，跳过之后旧解析结果不会继续 spawn 播放器。播完的曲目进 `history`；`repeat=all` 在队列播空后用 `history` 重排，随机模式下每轮重新洗牌；`repeat=one` 把刚播完的曲目放回队首；手动切歌的曲目只进历史，不会在单曲循环下原地重播。开启随机只洗还没播的队列，不打断当前曲目。队列空 5 分钟后自动退房；`stop` 清空队列、历史并退房。`skip` 走单独的 `skipPlayback()`，切歌时会临时跳过单曲循环。
+- 插队：`play(query, priority)` / `playPlaylist(ref, priority)` 在 `priority=true` 时用 `queue.unshift()` 把新歌或整份歌单放到当前曲目之后，当前歌继续播完；单曲点歌回「已插队，下一首播放」，歌单回「已插队歌单…接下来播放」。单曲循环下如果队首是插队歌，`Idle` 不会再把刚播完的当前歌塞回队首，而是先放完插队歌，再把当前歌插到连续 priority 块之后继续循环。后台 `/api/music/play` 与 `/api/music/playlist` 也接受可选 `priority`；不是布尔值时 400。
 - `describe(guildId)` 给模型的是短状态：是否已连接、当前曲目、队列长度、可见语音频道、收藏歌单；不附调用说明，判断规则在预设的「点歌」段。
 - 语音网关 WebSocket 仍必须经代理：`src/node/music/ws-proxy.ts` 在 `@discordjs/voice` 之前把 `ws` 的构造器换成带 `HttpsProxyAgent` 的版本；`service.ts` 用 `await import('@discordjs/voice')` 保证补丁先执行。代理地址取 `HTTPS_PROXY`/`HTTP_PROXY`，没有代理时不做任何改动。语音 UDP 走 Discord 在 voice READY 里下发的 IP，不经过这个代理。
-- `src/node/music/qq-music.ts`：`search/find/resolve` 依次用 M800、M500、C400 取地址，HEAD 2xx 才算可播；VIP 无 Cookie 时给可读提示。vkey 的 `filename` 必须用搜索/歌单返回的 `media_mid`（没有时回退 `strMediaMid`，再回退 `songmid`）：用 `songmid` 当文件名虽然也能拿到 purl，但 QQ CDN 会返回 404，表现为「没找到能播放的」。新增 `playlist(ref)` 解析 QQ 歌单：支持 `disstid=` / `id=` 链接、`/playlist/<数字>` 与裸数字，接口是 `c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`。QQ 返回的歌单名/歌名里可能带 `&#10049;` 这类数字实体，解析时统一解码，后台与聊天里不显示原始实体。`setCookie(cookie, uin?)` 让扫码登录成功后立即替换登录态，不用重启。
+- `src/node/music/qq-music.ts`：搜索走 `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp`；旧 `client_search_cp` 自 2026-12 起对正常请求也返回 HTTP 500，两者响应结构相同。`search/find/resolve` 依次用 M800、M500、C400 取地址，HEAD 2xx 才算可播；VIP 无 Cookie 时给可读提示。vkey 的 `filename` 必须用搜索/歌单返回的 `media_mid`（没有时回退 `strMediaMid`，再回退 `songmid`）：用 `songmid` 当文件名虽然也能拿到 purl，但 QQ CDN 会返回 404，表现为「没找到能播放的」。新增 `playlist(ref)` 解析 QQ 歌单：支持 `disstid=` / `id=` 链接、`/playlist/<数字>` 与裸数字，接口是 `c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`。QQ 返回的歌单名/歌名里可能带 `&#10049;` 这类数字实体，解析时统一解码，后台与聊天里不显示原始实体。`setCookie(cookie, uin?)` 让扫码登录成功后立即替换登录态，不用重启。
 - `src/node/music/qq-login.ts`：手机 QQ 扫码登录。流程是 `ptqrshow` 取二维码与 `qrsig` -> `ptqrlogin` 轮询（66 未扫、67 已扫待确认、65 过期、68 拒绝、0 成功）-> `check_sig` 取 `p_skey` -> `graph.qq.com/oauth2.0/authorize` 取 `code` -> `musicu.fcg` 的 `QQConnectLogin.LoginServer/QQLogin` 换 `musickey`，最后拼成 `uin` / `qqmusic_uin` / `qm_keyst` / `qqmusic_key`。`check_sig` 有时只回 302 和 `pt_oauth_token`，没有 `p_skey`；这时最多跟 5 跳 qq.com 重定向，沿途收 Cookie，若 Location 直接带 `code` 就跳过 `authorize`。CookieJar 的空值不覆盖已有非空值，避免跳转链后段把有效 `p_skey` 清掉。`hash33` 必须保留：`ptqrtoken` 用初始 0，`g_tk` 用 5381；`auth_time` 取整到秒。二维码 180 秒有效，内存里最多同时保留 3 个会话；Cookie 只在服务端使用，`poll` 的结果永远不会带回浏览器。
 - `src/node/music/qq-cookie.ts`：扫码成功后把 Cookie 写到 `dirname(env.dbPath)/qq-music-cookie.json`（生产是 `/data/qq-music-cookie.json`），临时文件 + rename，文件权限 600；坏文件只 warn 后当未登录，不阻塞启动。
 - `src/node/music/playlists.ts`：收藏歌单存在 `dirname(env.dbPath)/music-playlists.json`（生产是 `/data/music-playlists.json`）。写盘先写同目录临时文件再 rename；同名歌单拒绝创建，同一首歌不重复加入；删歌用 0 基下标。
@@ -6629,8 +6635,8 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 - 后台频道列表只收 Discord 的语音（type 2）与舞台（type 13）频道，按 position 排序；公告频道（type 5）不当作语音频道。
 - `src/workers/http/music-routes.ts`：`registerMusicRoutes(app, music)`。没接线时整组 `/api/music/*` 回 501 `{ error: 'MUSIC_UNAVAILABLE' }`；坏 body/空字段回 400 `{ error: 'BAD_REQUEST' }`；音乐服务自己的失败仍是 200 + `{ ok: false, message }`，前端要展示原因而不是再包一层 HTTP 错误码。
-- 路由：`GET /api/music/status`；`POST /join {channelId?}`、`/leave`、`/skip`、`/stop`、`/play {query}`、`/playlist {ref}`、`/mode { shuffle?, repeat? }`；`GET/POST /api/music/playlists`；`POST /api/music/playlists/:id/songs {query}`；`DELETE /api/music/playlists/:id/songs/:index`；`DELETE /api/music/playlists/:id`；扫码登录用 `POST /api/music/login/qr` 取二维码，`GET /api/music/login/qr/:id` 轮询。扫码接口失败：开始失败 502 `QR_LOGIN_FAILED`，轮询异常仍是 200 + `{ status: 'error', message }`。
-- `web/src/pages/MusicPage.tsx`：后台新增「音乐」标签页，10 秒轮询（页面隐藏时暂停）。最上面是「QQ 音乐登录」卡：未登录时显示扫码按钮，取到二维码后每 1.5 秒轮询，成功后提示并刷新状态；已登录时显示「已登录」，可以播放 VIP 歌。下面可以看连接状态、当前曲目与队列，选语音频道或手填频道 ID 进/切房，退房、刷新、点歌、跳过、停止；手动控制区有「随机播放」开关和「不循环/单曲循环/列表循环」下拉，正在播放卡会显示当前模式；可以粘贴 QQ 歌单链接/ID 播放；收藏歌单区支持新建（名字 + 可选 QQ 来源）、播放、删除、按歌名加歌。
+- 路由：`GET /api/music/status`；`POST /join {channelId?}`、`/leave`、`/skip`、`/stop`、`/play {query, priority?}`、`/playlist {ref, priority?}`、`/mode { shuffle?, repeat? }`；`GET/POST /api/music/playlists`；`POST /api/music/playlists/:id/songs {query}`；`DELETE /api/music/playlists/:id/songs/:index`；`DELETE /api/music/playlists/:id`；扫码登录用 `POST /api/music/login/qr` 取二维码，`GET /api/music/login/qr/:id` 轮询。扫码接口失败：开始失败 502 `QR_LOGIN_FAILED`，轮询异常仍是 200 + `{ status: 'error', message }`。
+- `web/src/pages/MusicPage.tsx`：后台新增「音乐」标签页，10 秒轮询（页面隐藏时暂停）。最上面是「QQ 音乐登录」卡：未登录时显示扫码按钮，取到二维码后每 1.5 秒轮询，成功后提示并刷新状态；已登录时显示「已登录」，可以播放 VIP 歌。下面可以看连接状态、当前曲目与队列，选语音频道或手填频道 ID 进/切房，退房、刷新、点歌、跳过、停止；手动控制区有「插队到下一首」勾选、「随机播放」开关和「不循环/单曲循环/列表循环」下拉，正在播放卡会显示当前模式；勾选插队后，手动点歌与播放 QQ 歌单都会排到当前曲目之后；可以粘贴 QQ 歌单链接/ID 播放；收藏歌单区支持新建（名字 + 可选 QQ 来源）、播放、删除、按歌名加歌。
 - 未启用时页面仍渲染控制项，点击会显示「当前部署没有启用语音房音乐」；这是可接受的降级提示。
 
 ### 96.5 配置与数据
@@ -6652,6 +6658,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 频道列表来自 Discord REST，缓存 5 分钟；bot 没有「查看频道」权限时列表为空，只能用后台手填频道 ID 或默认频道。
 - 不做暂停/继续、进度跳转、音量调节、歌词和多 guild 同时播放。
 - 随机只打乱当前与后续队列，不打断正在播放的曲目；列表循环用的历史只在本轮内存里，重启或 `stop` 后清空。
+- 插队只对 `play` / `playlist` 生效，`skip` 仍是立即切歌；多次插队按后进先出，最新一次排在队首；没有单独的优先级队列查看或调整 UI。
 - 随机/循环是单实例的全局设置，不按频道或用户区分；两个频道同时点歌会共用同一个播放队列。
 - 扫码登录只做手机 QQ：微信扫码和 QQ 音乐 App 扫码（MQTT 长连接）没有实现；二维码 3 分钟有效，服务重启后未完成的扫码会话会丢，需要重新点一次。
 - 收藏歌单是单实例本地 JSON，不支持多副本并发写；QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
@@ -6661,17 +6668,18 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 96.7 验证
 
-- 定向测试：`test/node.music.test.ts` 10 passed（QQ 搜索/vkey、`media_mid` 文件名、歌单解析、PlaylistStore、MusicSettingsStore）；`test/node.qq-login.test.ts` 7 passed（hash33、ptuiCB、完整扫码换 Cookie、`check_sig` 跳转、直接带 code、过期/拒绝）；`test/node.qq-cookie.test.ts` 2 passed（保存/读取、坏文件）；`test/admin.music.test.ts` 8 passed（501/参数/端口透传/扫码/模式）；`test/chat.context-tool.test.ts` 28 passed（工具表、参数、`musicActionOf`、模式解析）；`test/chat.service.test.ts` 164 passed（含自然语言点歌、补交付与随机意图兜底）；`test/admin.crud.test.ts` 39 passed（路由清单）。
-- 全量：主配置 112 files / 2017 passed；Node 配置 15 files / 174 passed + 2 skipped；`typecheck` 与 `typecheck:web` 均通过。
-- 构建：`dist/server.mjs` 869.5 kB；`dist/web/assets/index-CXDx4WUG.js` 552.8 kB、`index-Ds8am8LU.css` 30.9 kB；门牌 `achievement-4`。
-- 随机歌单兜底：模型只调 `action=playlist` 而漏 `shuffle` 时，`src/core/chat/service.ts` 按用户原话里的「随机」补 `shuffle=true`；否定说法不补，模型明确给 `false` 时不覆盖。执行日志带 `shuffle` / `repeat` / `query` / `playlist`。`test/chat.service.test.ts` 覆盖该分支。
+- 定向测试：`test/node.music.test.ts` 13 passed（QQ 搜索端点/vkey、`media_mid` 文件名、歌单解析、PlaylistStore、MusicSettingsStore、插队收尾）；`test/node.qq-login.test.ts` 7 passed（hash33、ptuiCB、完整扫码换 Cookie、`check_sig` 跳转、直接带 code、过期/拒绝）；`test/node.qq-cookie.test.ts` 2 passed（保存/读取、坏文件）；`test/admin.music.test.ts` 9 passed（501/参数/端口透传/扫码/模式/插队标志）；`test/chat.context-tool.test.ts` 29 passed（工具表、参数、`musicActionOf`、模式与插队解析）；`test/chat.service.test.ts` 167 passed（含自然语言点歌、补交付、随机意图兜底与插队兜底）；`test/admin.crud.test.ts` 39 passed（路由清单）。
+- 全量：主配置 112 files / 2022 passed；Node 配置 15 files / 177 passed + 2 skipped；`typecheck` 与 `typecheck:web` 均通过。
+- 构建：`dist/server.mjs` 871,908 字节（851.5 kB，gzip 204,121 字节）；`dist/web/assets/index-CjhKNJO4.js` 553,086 字节（gzip 150,466 字节）、`index-BEgXf7wQ.css` 31,032 字节（gzip 5,274 字节）；门牌 `music-search-1`。
+- 随机歌单兜底：模型只调 `action=playlist` 而漏 `shuffle` 时，`src/core/chat/service.ts` 按用户原话里的「随机」补 `shuffle=true`；否定说法不补，模型明确给 `false` 时不覆盖。执行日志带 `shuffle` / `repeat` / `priority` / `query` / `playlist`。`test/chat.service.test.ts` 覆盖该分支。
+- 插队：`priority=true` 时新歌或整份歌单 `unshift` 到队首；当前歌继续播完。单曲循环下 `requeueFinished()` 让插队歌只播一次，再把原当前歌放回连续插队块之后。聊天里「插队」「优先放」「下一首放」在模型漏参数时补 `priority=true`，否定说法不补；后台音乐页有「插队到下一首」勾选。`test/node.music.test.ts` 与 `test/chat.service.test.ts` 覆盖。
 - 提示词：自 `music-natural-4` 起点歌判断规则从代码移到预设「点歌」段，代码只保留工具描述与实时状态；重新导入酒馆预设会整层覆盖提示词，部署时需要把该段补回。
 - 扫码登录：手机 QQ 扫码换 Cookie 的协议由 `test/node.qq-login.test.ts` 的 mock 覆盖；Cookie 文件读写与 600 权限由 `test/node.qq-cookie.test.ts` 覆盖。真实扫码属于部署环境验证，不在仓库记录。
 - 后台与播放链路：`status`、进/退房、收藏歌单创建/加歌/播放/删除、随机/循环模式由上述定向测试覆盖；真实 Discord 语音房验收不在仓库记录。
 
 ### 96.8 回滚
 
-- 镜像退回上一版 `music-natural-6` 时，随机/循环、后台控件与扫码登录都在，但没有「用户说了随机、模型漏传 shuffle」的兜底，日志也不带 `shuffle`/`repeat`/`query`/`playlist` 参数；随机歌单仍要靠模型自己把参数传对。再退回 `music-natural-5` 时，`music` 工具没有 `mode` 参数，后台也没有随机/循环控件；再退回 `music-natural-4` 时，网关没有把音乐端口传给自己的 `ChatService`，模型会按兜底话术说放不了歌；退回 `music-natural-3` 时点歌提示还在代码里，扫码登录可用；退回 `music-natural-2` 是自然语言点歌但没有扫码登录；退回 `voice-music-2` 则回到旧的硬命令点歌。没有数据库迁移需要回滚，收藏歌单与 `qq-music-cookie.json` 都可以留着。
+- 镜像退回 `music-queue-1` 时，QQ 音乐搜索仍走旧 `client_search_cp`，会稳定 HTTP 500，点歌/歌单搜索失败；插队、随机/循环和其他音乐功能不变。再退回 `achievement-4` 时，`music` 工具没有 `priority` 参数，后台也没有插队勾选，点歌仍只能追加到队尾；其他成就、面板与音乐功能不变。再退回 `music-natural-6` 时，随机/循环、后台控件与扫码登录都在，但没有「用户说了随机、模型漏传 shuffle」的兜底，日志也不带 `shuffle`/`repeat`/`priority`/`query`/`playlist` 参数；随机歌单仍要靠模型自己把参数传对。再退回 `music-natural-5` 时，`music` 工具没有 `mode` 参数，后台也没有随机/循环控件；再退回 `music-natural-4` 时，网关没有把音乐端口传给自己的 `ChatService`，模型会按兜底话术说放不了歌；退回 `music-natural-3` 时点歌提示还在代码里，扫码登录可用；退回 `music-natural-2` 是自然语言点歌但没有扫码登录；退回 `voice-music-2` 则回到旧的硬命令点歌。没有数据库迁移需要回滚，收藏歌单与 `qq-music-cookie.json` 都可以留着。
 - 若只是不想用：清空 `DISCORD_VOICE_GUILD_ID` 或 `DISCORD_VOICE_CHANNEL_ID` 后重启，音乐服务不初始化，gateway 仍正常聊天；后台音乐页显示未启用。
 
 
