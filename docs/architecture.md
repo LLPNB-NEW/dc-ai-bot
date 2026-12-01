@@ -6992,3 +6992,10 @@ grep -n '^## ' docs/architecture.md | tail -5
 ### 101.5 回滚
 
 - 没有迁移、没有配置格式变化，回滚只是换镜像：退回 `music-rooms-1` 时，旧代码的 `MUSIC_ACTIONS` 不认 `clear`，模型发来的 clear 调用被 `musicActionOf` 当非法 action 丢掉（表现为「说了清空但没反应」，不会报错）；后台的「清空队列」按钮调 `/api/music/clear` 会 404，页面提示失败。`music-settings.json` 与 SQLite 都不受影响。
+### 101.6 预设同步（「点歌」段必须提到 clear/replace/priority）
+
+- 模型认不认「清空」不取决于代码，而取决于预设里的「点歌」段：它随 `music` 工具一起进系统提示。2026-12-02 线上两份预设（`global` 与频道 `1562164723854610453`）的第 43 段（名称「点歌」，原 640 字）只写了 `play` / `playlist` / `mode` / `stop` / `skip`，没有 `clear`、`replace`、`priority`，所以「清空队列」只能被模型映射成 `stop`（连语音连接一起断）。
+- 已同批改成 886 字版，补三行：`action=clear`（只清待播、当前这首继续、连接不动，并写明不要用 `stop` 代替）、`action=playlist` + `replace=true`（清空后马上换歌单，一次调用完成）、`action=play`/`playlist` + `priority=true`（插队）。两层都要写：频道层一旦存在就整体覆盖 `global`，只改一层时另一个入口仍是旧文案。
+- 写入方式：`PUT /api/prompts`，body 为 `{scope, scopeId, segments}`，整组 55 段原样回写、只换第 43 段的 `content`；服务端只校验段形状与未知 `{{var}}`（`src/workers/http/app.ts:1350-1358`），不校验文案。改完 `GET /api/prompts` 读回，确认只有第 43 段变了、其余 54 段逐字相同。
+- 备份：改动前的两份预设整组 JSON 存在服务器部署用户家目录下的 `prompts-backup-preset43.json`（307 KB），要退回旧文案就按 `scope`/`scopeId` 把它整组 PUT 回 `/api/prompts`。
+- 预设每条消息现取（`src/core/chat/service.ts:1296-1298`），改完即生效、不用重启容器；但重新导入酒馆预设会整层覆盖，导入后必须把这三行补回，否则「清空」又会被当成 `stop`。

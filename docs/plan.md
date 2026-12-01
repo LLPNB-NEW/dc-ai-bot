@@ -20,7 +20,7 @@
 | P8 | **EC2 安全组 22 端口收敛来源 IP** | `docs/hosting.md:628`：目前只放行 22/80/443，**22 未限制来源** | 无代码改动 | 需要服务器/控制台权限，得你本人或明确授权后我才能做 |
 | ~~P9~~ | ~~文档门牌梳理~~ **已完成**（纯文档，不换门牌）：`docs/architecture.md` 新 §99 收录 28 条带门牌的节、16 条没有独立节的门牌、发版必须一起动的 8 处位置，以及已知漂移（§76 缺号、§75 节头缺门牌、多处历史段仍写 `engine.ts:133`、`voice-music-1` 全仓零记录） | `docs/architecture.md` §99；`docs/hosting.md:262` 与 `docs/operations.md` 版本链各加一行指向它 | — | — |
 | ~~P10~~ | ~~语音房音乐改多服务器~~ **已完成**（`music-rooms-1`）：后台先列 bot 已加入的服务器，再逐台启用、选默认频道、停用；每服独立语音连接、队列与随机/循环，可同时多服放歌；`DISCORD_VOICE_*` 降为首次播种，`music-settings.json` 升到 v2，无新迁移 | `docs/architecture.md` §100；`test/node.music-rooms.test.ts` 5 例 | — | — |
-| ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移 | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例 | — | — |
+| ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例 | — | — |
 
 ## 2 建议顺序
 
