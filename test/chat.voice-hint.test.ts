@@ -39,6 +39,9 @@ const ROUTE: RouteConfig = { primary: PRIMARY, fallbacks: [] };
 const VOICE_HINT =
   '\n\n【语音】\n想让这条回复被念出来，就在正文里单独写一行 [[voice]]；不念就不要写。这一行不会显示给对方。';
 
+/** bot-names-2：上下文模式的 system 天头多一段地点块（§98），固定文案与【语音】段都排在它后面 */
+const LOCATION = '【当前对话】这里：测试公会 · 测试频道。\n\n';
+
 function decryptedKey(provider: ProviderId): DecryptedKey {
   return { id: 'k-' + provider, provider, label: provider, apiKey: 'sk-' + provider, models: [] };
 }
@@ -250,13 +253,13 @@ describe('voiceHint 决定 system 里有没有【语音】段', () => {
   it('§55 上下文工具模式：system 换成固定那份，【语音】段照旧接在末尾', async () => {
     const system = await systemFor({ ...CTX, voiceHint: true }, true);
 
-    expect(system).toBe(CONTEXT_TOOL_SYSTEM + VOICE_HINT);
+    expect(system).toBe(LOCATION + CONTEXT_TOOL_SYSTEM + VOICE_HINT);
   });
 
   it('§55 上下文工具模式、没有语音提示时：system 与固定那份逐字相同', async () => {
     const system = await systemFor(CTX, true);
 
-    expect(system).toBe(CONTEXT_TOOL_SYSTEM);
+    expect(system).toBe(LOCATION + CONTEXT_TOOL_SYSTEM);
   });
 
   it('位置在表情规则块之后、自定义表情清单之前', async () => {
@@ -271,7 +274,7 @@ describe('预设优先：预设里写过 [[voice]] 就不再追加代码那段',
   it('上下文模式下预设已提到 → system 回到固定那份，不重复', async () => {
     const system = await systemFor({ ...CTX, voiceHint: true }, true, '想说话就单独写一行 [[voice]]。');
 
-    expect(system).toBe(CONTEXT_TOOL_SYSTEM);
+    expect(system).toBe(LOCATION + CONTEXT_TOOL_SYSTEM);
   });
 
   it('普通模式下预设已提到 → 不追加【语音】段，预设正文照旧在', async () => {
@@ -285,6 +288,6 @@ describe('预设优先：预设里写过 [[voice]] 就不再追加代码那段',
   it('预设提到但模式没开：也照样不加（提示归预设管）', async () => {
     const system = await systemFor(CTX, true, '要念就写 [[voice]]');
 
-    expect(system).toBe(CONTEXT_TOOL_SYSTEM);
+    expect(system).toBe(LOCATION + CONTEXT_TOOL_SYSTEM);
   });
 });

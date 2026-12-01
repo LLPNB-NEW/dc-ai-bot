@@ -135,7 +135,10 @@ function makeHarness(options: HarnessOptions = {}) {
   return { deps, requests };
 }
 
-/** 今天这段 system：预设段 + @ 规则 + 表情规则（有预设段时不追加身份块，§52） */
+/** 地点块（bot-names-2）：身份块被 §52 整段省略时，服务器名与频道名仍要单独给模型 */
+const LOCATION = '【当前对话】这里：示例服务器 · 闲聊2。';
+
+/** 今天这段 system：预设段 → 地点块 → @ 规则 → 表情规则（有预设段时不追加身份块，§52） */
 function todaySystem(ctx: TurnContext = CTX): string {
   const rendered = renderTemplate(DEFAULT_PROMPT.segments[0]?.content ?? '', {
     bot_name: ctx.botName,
@@ -144,7 +147,7 @@ function todaySystem(ctx: TurnContext = CTX): string {
     channel_name: ctx.channelName,
     date: newDate(),
   });
-  return rendered + '\n\n' + renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE);
+  return rendered + '\n\n' + LOCATION + renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE);
 }
 
 function newDate(): string {
@@ -191,7 +194,7 @@ describe('run 兜底文案分层', () => {
     await createChatService(deps).run(CTX);
 
     expect(requests[0]?.system).toBe(
-      '公会层正文' + '\n\n' + renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE),
+      '公会层正文' + '\n\n' + LOCATION + renderMentionRule() + renderReactionGuide(DEFAULT_REACTION_GUIDE),
     );
     expect(requests[0]?.system).not.toContain('兜底正文不该出现');
   });
@@ -313,10 +316,12 @@ describe('run 身份块（只在没有预设段时兜底）', () => {
     await createChatService(deps).run(CTX);
 
     const system = requests[0]?.system ?? '';
-    expect(system).not.toContain('【当前对话】');
+    // 身份块整段省略：三层模板一行都不进 system；地点块不是身份块，「和你说话的是」才是它的标志
+    expect(system).not.toContain('和你说话的是');
     expect(system).not.toContain('频道层');
     expect(system).not.toContain('服务器层');
     expect(system).not.toContain('全局层');
+    expect(system).toContain(LOCATION);
     expect(system.startsWith('你是 示例机器人，一个礼貌、简洁的中文助手')).toBe(true);
   });
 

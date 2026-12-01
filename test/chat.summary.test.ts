@@ -546,9 +546,11 @@ describe('run 注入长期记忆摘要', () => {
     expect(result.text).toBe('好的');
     const system = harness.streamRequests[0]?.system ?? '';
     const turn = harness.streamRequests[0]?.messages.at(-1)?.content ?? '';
-    // 顺序固定：预设模板 → 平台元信息；有预设段时身份块整段不出现（§52），摘要也不进 system
+    // 顺序固定：预设模板 → 地点块 → 平台元信息；有预设段时身份块整段不出现（§52），摘要也不进 system
     expect(system.startsWith('你是示例角色')).toBe(true);
-    expect(system).not.toContain('【当前对话】');
+    // 身份块被省略不等于地点消失（bot-names-2）：身份块的标志是「和你说话的是」
+    expect(system).not.toContain('和你说话的是');
+    expect(system).toContain('【当前对话】这里：示例服务器 · 闲聊2。');
     expect(system).not.toContain('【长期记忆摘要】');
     expect(system).toContain('【提及】');
     expect(turn.startsWith('<recall>\n【长期记忆摘要】\n旧摘要：他喜欢猫\n</recall>\n\n')).toBe(true);
