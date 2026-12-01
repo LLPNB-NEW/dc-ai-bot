@@ -1,25 +1,53 @@
-# 实施计划 · DC AI BOT
+# 计划 · DC AI BOT
 
-## 决策记录（访谈结论，已获确认）
+> 本文只回答两件事：**现在还有哪些真没做的**、**按什么顺序做**。
+> 契约与实现细节在 `docs/architecture.md`，运维在 `docs/operations.md` / `docs/hosting.md`。
+> 上一版是 M0–M6 的 W1–W3 波次，已全部交付，原样留在附录 B。
+
+## 1 待办（按建议优先级）
+
+每条都带一句现状证据；没有证据的不进这张表。
+
+| 优先 | 事项 | 现状证据 | 改动面 | 风险 / 前置 |
+|---|---|---|---|---|
+| P1 | **语音气泡**：原生语音消息 + 波形 | `docs/architecture.md:3304` 自己写着「留待下一步」。发附件只塞了文件：`src/workers/discord/rest.ts:140-167` 的 `payload_json` 里只有 `allowed_mentions`，没有 `flags` / `duration_secs` / `waveform`；音频固定 mp3（`rest.ts:125-126`） | `src/workers/discord/rest.ts`、`src/core/voice/tts.ts`（三处 `:198/:260/:404`）、`src/workers/gateway/engine.ts:916`、Node 侧共用同一 rest | **先做 30 分钟可行性验证再排期**：Discord 原生语音消息要 OGG/Opus 容器，TTS 给的是 mp3，而 Workers/Node 侧都没有转码器。拿一个真 ogg 手动打一次 `flags=8192`，确认气泡能出来、再谈波形与时长 |
+| P2 | **收藏歌单从 JSON 迁到 D1** | `src/node/music/playlists.ts:3` 注释「单实例进程，一个 JSON 文件就够」；路径在 `src/node/main.ts:508`；`docs/architecture.md:6664` 记为已知限制 | 新迁移（下一个号是 0051）+ Node 仓储 + `playlists.ts` + 测试 | 不是新功能，是可靠性：多副本写同一份 JSON 会把整份收藏写坏。迁移要带一次性导入与回滚说明 |
+| P3 | **图片附件落库**（「以后让它回看那张图」） | `docs/architecture.md:1195`：「图片不落库…要的话得先加附件表」；网关现在用完即弃（同形状的窄化在 `src/workers/gateway/audio.ts:78-99`） | 迁移 + 消息写入 + 历史注入 + 上下文工具 | 本轮最大的一块；要决定留存策略（大小上限、清理、隐私）后才能动 |
+| P4 | **QQ 媒体上行** | `docs/architecture.md:5844`；`src/node/qq/index.ts:55` 的 `QQ_IMAGE_NOTE`、`:166` 只往回复里塞一句提示 | `src/node/qq/protocol.ts`（发消息入口 `:318`）+ `index.ts` + 测试 | 先确认开放平台（`api.sgroup.qq.com`）在当前 appid 下给了富媒体上行权限；没权限就整项搁置 |
+| P5 | **摘要模型分层**（频道 / 服务器各用各的） | `docs/architecture.md:6122`：「只有一份全局配置…本版做不到」 | 迁移 + 读侧解析 + 后台摘要页 | 与提示词三层同构，参照 §1604 一带的分层做法，别另造一套 |
+| P6 | **SillyTavern 预设的 `placement`**（after / 深度注入） | `docs/architecture.md:3841`；`src/core/prompt/sillytavern.ts:226` 恒为 `'before'` | 导入器 + 提示词拼装 | 影响注入顺序，得先定「多个 after 段谁在前」 |
+| P7 | **剥离模型抄进正文的 `<recall>` / `<recent>`** | `docs/architecture.md:4932`：`stripWrapperTags` 只剥已知包裹标签，这两个不在名单；线上还没出现过 | `src/core/chat/wrapper-tags.ts` + 测试 | 触发式：真在日志里见到再加，别提前加 |
+| P8 | **EC2 安全组 22 端口收敛来源 IP** | `docs/hosting.md:628`：目前只放行 22/80/443，**22 未限制来源** | 无代码改动 | 需要服务器/控制台权限，得你本人或明确授权后我才能做 |
+| P9 | **文档门牌梳理** | `docs/architecture.md` 里 §13 / §25.4 / §44 等散落着历代门牌名，与 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:152` = `bot-names-2`）的关系要靠人脑记 | 只改文档 | 这轮修红测试的根因就是「代码先行、文档与测试没跟上」，梳理一次能减少下次踩坑 |
+
+## 2 建议顺序
+
+1. **P1 先验证**（半小时、不改代码）：验证不过就把它从 P1 降级，避免为一颗不亮的灯泡铺线。
+2. **P9 + 本轮已完成项**（便宜、零风险）：文档先对齐，再动代码。
+3. **P2**：可靠性收益确定、改动面可控，做完再谈 P3/P4 这两块大的。
+
+## 3 核实过、不是待办的
+
+- `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
+- 门牌：`GATEWAY_BUILD = 'bot-names-2'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:14` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / Node 15 文件），`typecheck`、`typecheck:web`、`privacy:scan` 均通过。
+
+## 附录 A 决策记录（2026-10-22 访谈，已落成）
 
 | 议题 | 结论 | 理由 |
 |---|---|---|
 | 技术栈 | TypeScript；workerd 运行时；本地 Node 22 开发 | 本机 node 22.13.0/npm 10.9.2 已就绪，docker 不可用 |
 | Discord 接入 | HTTP Interactions（Ed25519 验签），斜杠命令 | Workers 无法承载 Gateway 长连接；官方 serverless 形态 |
-| 部署形态 | 单个 Cloudflare Worker：Interactions + D1 + 同 Worker 静态托管 SPA | 单份部署物，与"接入 CF worker 空间"一致 |
+| 部署形态 | 单个 Cloudflare Worker：Interactions + D1 + 同 Worker 静态托管 SPA | 单份部署物 |
 | 供应商 | openai-compat（baseURL 可配）+ anthropic + gemini | 一个兼容层覆盖 OpenAI/DeepSeek/Kimi/Qwen/Ollama 等 |
-| 功能范围 | 核心对话 + 频道级模型/人格/提示词 + 会话记忆 + 渐进式"流式" | 正好覆盖"多供应商 + 提示词可调" |
-| 配置入口 | 分层 global/guild/channel；Web 后台 + 斜杠命令双入口 | 开发者改库、运营改命令，无需额外前端 |
+| 配置入口 | 分层 global/guild/channel；Web 后台 + 斜杠命令双入口 | 开发者改库、运营改命令 |
 | 密钥 | 厂商 key 加密入 D1（AES-256-GCM），后台可增删多把、回显脱敏 | 运营可自助轮换 |
 | 持久化 | D1（SQLite 方言） | 无 docker；D1 为 Workers 原生 |
-| 验收凭据 | 有厂商 API key、无 Discord Bot Token | 故验收=mock/本地 workerd，可选真模型联调 |
 | 可移植性 | core 层零平台依赖；HTTP 用 Hono（Node 亦可跑） | 预留后续迁移到 AWS 的可能 |
 
-**待验证假设**：单管理员单 Bot 多 guild；记忆按 (guild, channel) 共享；记忆按频道注入最近 50 条原文（再叠加 200000 字符安全阀，更早的靠摘要兜底；库里永不删除），每 50 条未总结消息后台大总结一次——2026-10-26 四次口径变更，「全量历史注入」与「20 轮/40 条摘要」均已废弃；渐进编辑间隔 1200ms、上限 12 次；界面中文；登录限速 10 次/5 分钟/isolate；不做真实 CF 部署。
+**已排除**：better-sqlite3（原生模块不可用）、discord.js v14（依赖 Node ws/zlib + Gateway）、Durable Object 持 Gateway（社区非官方方案）、分体部署（与 CF 意图不符）。
 
-**已排除**：better-sqlite3（原生模块不可用）、discord.js v14（依赖 Node ws/zlib + Gateway）、Durable Object 持 Gateway（社区非官方方案）、分体部署（与 CF 意图不符）、Next.js（Vite SPA 更契合静态托管）、Postgres/JSON 文件。
-
-## 波次与任务
+## 附录 B W1–W3 波次（已全部交付，留档）
 
 | 波次 | 任务 | 交付 | 依赖 |
 |---|---|---|---|
@@ -30,18 +58,3 @@
 | W2（并行） | M4 后台 API | Hono 路由 + Cookie 鉴权 + CRUD + 测试 | M0 |
 | W2（并行） | M5 SPA | 登录/提示词/路由/密钥四页 + 构建产物 `dist/web` | API 契约 |
 | W3 | M6 集成与文档 | `workers/index.ts` 装配 + E2E + README + operations + .env.example + 命令注册脚本 | W2 全部 |
-
-## 验收清单（逐条验证，不接受"应该可以"）
-
-- [ ] `npm install` 成功，`npm run typecheck` 零错误（src+test+web）
-- [ ] `npm test` 全绿（含 providers/chat/discord/admin/e2e）
-- [ ] `npm run build:web` 产出 `dist/web/index.html`
-- [ ] `wrangler dev` 可启动，`GET /api/health` 返回 200
-- [ ] 伪造签名的 interactions 请求 → 401；PING → `{"type":1}`；`/chat` → `{"type":5}` 且随后出现 ≥1 次 PATCH
-- [ ] 三适配器请求线缆与 §7 一致（有测试断言 URL/headers/body）
-- [ ] 提示词三层优先级可测；未知模板变量保存被 400 拒
-- [ ] 密钥入库为密文，API 只回显 hint；未登录访问 /api/prompts → 401
-- [ ] 记忆按频道隔离；旧版 `/reset`（已在 `commands-prune-2` 移除）曾负责清空
-- [ ] fallback 链：主模型失败自动用备用模型并记录 attempts
-- [ ] `grep` 校验：`src/core` 无 `cloudflare:` / `node:` / `hono` / `react` 引用
-- [ ] README 含：本地起服务、6 个 secret 的填写、Discord 应用创建与 endpoints 配置、命令注册步骤
