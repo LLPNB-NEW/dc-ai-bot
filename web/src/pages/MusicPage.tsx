@@ -272,13 +272,14 @@ export default function MusicPage() {
   }
 
   // 当前默认频道可能不在频道列表里（缓存过期或被删）：补一行，别让下拉显示成空白。
+  // 还没选默认频道时必须原样列出频道，否则「待选频道」的房间永远选不出频道来。
   const channelOptions =
     room === null
       ? []
       : room.channels.some((channel) => channel.id === room.defaultChannelId)
         ? room.channels
         : room.defaultChannelId === ''
-          ? []
+          ? room.channels
           : [{ id: room.defaultChannelId, name: room.channelName ?? room.defaultChannelId }, ...room.channels];
 
   return (
