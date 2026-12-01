@@ -28,6 +28,12 @@ export interface DiscordChannel {
   position?: number;
 }
 
+/** bot 已加入的服务器；后台音乐页用它给「启用哪一间」做候选。 */
+export interface DiscordGuild {
+  id: string;
+  name: string;
+}
+
 export interface ChannelClient {
   sendMessage(channelId: string, content: string): Promise<void>;
   sendTyping(channelId: string): Promise<void>;
@@ -40,6 +46,8 @@ export interface ChannelClient {
   sendFile?(channelId: string, bytes: Uint8Array, file?: { name: string; contentType: string }): Promise<void>;
   /** 后台音乐卡要列语音频道；测试桩可以不实现，音乐服务会当成空列表 */
   listGuildChannels?(guildId: string): Promise<DiscordChannel[]>;
+  /** 后台音乐卡要列可选的服务器；测试桩可以不实现，音乐服务会当成空列表 */
+  listGuilds?(): Promise<DiscordGuild[]>;
 }
 
 export function createChannelClient(options: ChannelClientOptions): ChannelClient {
@@ -113,6 +121,22 @@ export function createChannelClient(options: ChannelClientOptions): ChannelClien
       }
       channels.sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
       return channels;
+    },
+    listGuilds: async (): Promise<DiscordGuild[]> => {
+      // limit=200 是 Discord 允许的上限；bot 超过 200 个服务器时只列前 200 个，够选就行
+      const payload = (await request('GET', '/users/@me/guilds?limit=200')) as unknown;
+      if (!Array.isArray(payload)) return [];
+      const guilds: DiscordGuild[] = [];
+      for (const item of payload) {
+        if (typeof item !== 'object' || item === null) continue;
+        const row = item as Record<string, unknown>;
+        const id = typeof row['id'] === 'string' ? row['id'] : '';
+        const name = typeof row['name'] === 'string' ? row['name'] : '';
+        if (id === '' || name === '') continue;
+        guilds.push({ id, name });
+      }
+      guilds.sort((left, right) => left.name.localeCompare(right.name, 'zh-Hans-CN'));
+      return guilds;
     },
   };
 }

@@ -248,20 +248,30 @@ describe('收藏歌单存储', () => {
     await expect(third.removeSong(created.id, 0)).rejects.toThrow('找不到这个歌单');
   });
 
-  it('播放模式缺文件用默认，保存后新实例能读回', async () => {
+  it('房间配置缺文件为空，保存后新实例能读回每间的模式与频道', async () => {
     const file = (await tempFile()) + '.settings.json';
     const first = new MusicSettingsStore(file);
-    expect(await first.load()).toEqual({ shuffle: false, repeat: 'off' });
-    await first.save({ shuffle: true, repeat: 'all' });
-    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: true, repeat: 'all' });
+    expect(await first.load()).toEqual({ rooms: {}, seeded: false });
+    await first.save({
+      rooms: { 'g-1': { shuffle: true, repeat: 'all', channelId: 'c-1' } },
+      seeded: true,
+    });
+    expect(await new MusicSettingsStore(file).load()).toEqual({
+      rooms: { 'g-1': { shuffle: true, repeat: 'all', channelId: 'c-1' } },
+      seeded: true,
+    });
   });
 
-  it('坏 JSON 与非法循环值回退，不把播放卡死', async () => {
+  it('旧扁平文件读成 legacy 默认，坏 JSON 与非法循环值回退', async () => {
     const file = (await tempFile()) + '.settings.json';
     await writeFile(file, '{not json', 'utf8');
-    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: false, repeat: 'off' });
+    expect(await new MusicSettingsStore(file).load()).toEqual({ rooms: {}, seeded: false });
     await writeFile(file, JSON.stringify({ shuffle: true, repeat: 'random' }), 'utf8');
-    expect(await new MusicSettingsStore(file).load()).toEqual({ shuffle: true, repeat: 'off' });
+    expect(await new MusicSettingsStore(file).load()).toEqual({
+      rooms: {},
+      seeded: false,
+      legacy: { shuffle: true, repeat: 'off' },
+    });
     expect(normalizeRepeatMode('one')).toBe('one');
     expect(normalizeRepeatMode('all')).toBe('all');
     expect(normalizeRepeatMode(undefined)).toBe('off');

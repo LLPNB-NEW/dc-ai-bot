@@ -501,10 +501,11 @@ async function start(): Promise<void> {
     },
   });
 
-  if (voiceGuildId && voiceChannelId) {
+  {
     music = await createMusicService({
-      guildId: voiceGuildId,
-      voiceChannelId,
+      // env 只在首次启动时决定默认启用哪一间；之后以后台音乐页保存的配置为准
+      defaultGuildId: voiceGuildId,
+      defaultChannelId: voiceChannelId,
       db,
       // 旧收藏歌单 JSON：有就导一次，导完 playlists.ts 自己改名成 .imported
       legacyPlaylistPath: join(dirname(env.dbPath), 'music-playlists.json'),
@@ -518,9 +519,18 @@ async function start(): Promise<void> {
       fetch: runtimeFetch,
       loginFetch: runtimeFetch,
     });
-    console.log('[music] 语音房点歌已启用 guild=' + voiceGuildId + ' channel=' + voiceChannelId);
-  } else {
-    console.log('[music] 未配置 DISCORD_VOICE_GUILD_ID / DISCORD_VOICE_CHANNEL_ID，语音房点歌不启用');
+    const musicStatus = await music.status();
+    const enabledRooms = musicStatus.rooms.length;
+    if (enabledRooms === 0) {
+      console.log('[music] 语音房点歌已就绪，但还没有启用任何服务器：后台「音乐」页可以选择服务器与默认频道');
+    } else {
+      console.log(
+        '[music] 语音房点歌已就绪，已启用 ' +
+          String(enabledRooms) +
+          ' 个服务器：' +
+          musicStatus.rooms.map((room) => (room.guildName || room.guildId) + '/' + (room.channelName || room.defaultChannelId || '未选频道')).join('、'),
+      );
+    }
   }
 
   // 聊天与后台都拿同一个 MusicPort：未启用时传 null，音乐工具不下发，/api/music 回 501。

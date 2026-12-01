@@ -1293,6 +1293,9 @@ describe('admin route table', () => {
       // §96 语音房音乐控制卡 + QQ 扫码登录
       'GET /api/music/status',
       'GET /api/music/playlists',
+      'POST /api/music/guilds/enable',
+      'POST /api/music/guilds/disable',
+      'POST /api/music/guilds/channel',
       'POST /api/music/login/qr',
       'GET /api/music/login/qr/:id',
       'POST /api/music/join',

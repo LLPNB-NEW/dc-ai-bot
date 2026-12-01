@@ -1,6 +1,8 @@
 /**
  * 语音房音乐控制卡的 HTTP 面：只读写 MusicPort，不 import node:*。
  * Workers 不装配 music，整组端点统一回 501；路由注册放在 app.ts 末尾。
+ *
+ * 房间级动作都要 body 里的 guildId（一次可以有多间在放）；收藏歌单与扫码登录是全局的，不要 guildId。
  */
 import type { Context, Hono } from 'hono';
 
@@ -46,10 +48,44 @@ function outcome(c: Context, result: MusicOutcome): Response {
   return c.json(result);
 }
 
+/** 房间级端点共用：body 里必须有 guildId。 */
+async function readGuildBody(c: Context): Promise<{ body: Record<string, unknown>; guildId: string } | null> {
+  const body = await readBody(c);
+  if (body === null) return null;
+  const guildId = readText(body, 'guildId');
+  if (guildId === undefined || guildId === '') return null;
+  return { body, guildId };
+}
+
 export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): void {
   app.get('/api/music/status', async (c) => {
     if (music === undefined) return unavailable(c);
     return c.json(await music.status());
+  });
+
+  app.post('/api/music/guilds/enable', async (c) => {
+    if (music === undefined) return unavailable(c);
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    // channelId 可省：先启用这间，频道拿到房间状态后再选。
+    const channelId = readText(parsed.body, 'channelId');
+    return outcome(c, await music.enableGuild(parsed.guildId, channelId === '' ? undefined : channelId));
+  });
+
+  app.post('/api/music/guilds/disable', async (c) => {
+    if (music === undefined) return unavailable(c);
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    return outcome(c, await music.disableGuild(parsed.guildId));
+  });
+
+  app.post('/api/music/guilds/channel', async (c) => {
+    if (music === undefined) return unavailable(c);
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    const channelId = readText(parsed.body, 'channelId');
+    if (channelId === undefined || channelId === '') return badRequest(c);
+    return outcome(c, await music.setGuildChannel(parsed.guildId, channelId));
   });
 
   app.post('/api/music/login/qr', async (c) => {
@@ -74,27 +110,32 @@ export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): vo
 
   app.post('/api/music/join', async (c) => {
     if (music === undefined) return unavailable(c);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
-    const channelId = readText(body, 'channelId');
-    if (channelId === '') return badRequest(c);
-    return outcome(c, await music.join(channelId));
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    // channelId 可省：不传就进这间的默认频道
+    const channelId = readText(parsed.body, 'channelId');
+    return outcome(c, await music.join(parsed.guildId, channelId === '' ? undefined : channelId));
   });
 
   app.post('/api/music/leave', async (c) => {
     if (music === undefined) return unavailable(c);
-    return outcome(c, await music.leave());
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    return outcome(c, await music.leave(parsed.guildId));
   });
 
   app.post('/api/music/skip', async (c) => {
     if (music === undefined) return unavailable(c);
-    return outcome(c, await music.skip());
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    return outcome(c, await music.skip(parsed.guildId));
   });
 
   app.post('/api/music/mode', async (c) => {
     if (music === undefined) return unavailable(c);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    const { body, guildId } = parsed;
     let shuffle: boolean | undefined;
     if ('shuffle' in body) {
       if (typeof body.shuffle !== 'boolean') return badRequest(c);
@@ -107,32 +148,34 @@ export function registerMusicRoutes(app: Hono, music: MusicPort | undefined): vo
       repeat = value;
     }
     if (shuffle === undefined && repeat === undefined) return badRequest(c);
-    return outcome(c, await music.setMode(shuffle, repeat));
+    return outcome(c, await music.setMode(guildId, shuffle, repeat));
   });
 
   app.post('/api/music/stop', async (c) => {
     if (music === undefined) return unavailable(c);
-    return outcome(c, await music.stop());
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    return outcome(c, await music.stop(parsed.guildId));
   });
 
   app.post('/api/music/play', async (c) => {
     if (music === undefined) return unavailable(c);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
-    const query = readText(body, 'query');
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    const query = readText(parsed.body, 'query');
     if (query === undefined || query === '') return badRequest(c);
-    if ('priority' in body && readFlag(body, 'priority') === undefined) return badRequest(c);
-    return outcome(c, await music.play(query, readFlag(body, 'priority') === true));
+    if ('priority' in parsed.body && readFlag(parsed.body, 'priority') === undefined) return badRequest(c);
+    return outcome(c, await music.play(parsed.guildId, query, readFlag(parsed.body, 'priority') === true));
   });
 
   app.post('/api/music/playlist', async (c) => {
     if (music === undefined) return unavailable(c);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
-    const ref = readText(body, 'ref');
+    const parsed = await readGuildBody(c);
+    if (parsed === null) return badRequest(c);
+    const ref = readText(parsed.body, 'ref');
     if (ref === undefined || ref === '') return badRequest(c);
-    if ('priority' in body && readFlag(body, 'priority') === undefined) return badRequest(c);
-    return outcome(c, await music.playPlaylist(ref, readFlag(body, 'priority') === true));
+    if ('priority' in parsed.body && readFlag(parsed.body, 'priority') === undefined) return badRequest(c);
+    return outcome(c, await music.playPlaylist(parsed.guildId, ref, readFlag(parsed.body, 'priority') === true));
   });
 
   app.get('/api/music/playlists', async (c) => {

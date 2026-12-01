@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   addMusicPlaylistSong,
   createMusicPlaylist,
   deleteMusicPlaylist,
   describeMusicError,
   fetchMusicStatus,
+  musicDisableGuild,
+  musicEnableGuild,
   musicJoin,
   musicLeave,
   musicPlay,
   musicPlayPlaylist,
+  musicSetGuildChannel,
   musicSetMode,
   musicSkip,
   musicStop,
@@ -18,6 +21,7 @@ import {
   type MusicQrLoginPoll,
   type MusicQrLoginStart,
   type MusicRepeatMode,
+  type MusicRoomStatus,
   type MusicStatus,
   type MusicTrack,
 } from '../api';
@@ -41,12 +45,39 @@ function formatTrack(track: MusicTrack): string {
   return track.name + singers + duration;
 }
 
+/** 左边那列的一行：bot 加入的服务器 + 它有没有启用房间（没启用时 room 是 null）。 */
+interface MusicServer {
+  id: string;
+  name: string;
+  room: MusicRoomStatus | null;
+}
+
+function buildServers(status: MusicStatus | null): MusicServer[] {
+  if (status === null) return [];
+  const byId = new Map<string, MusicServer>();
+  for (const guild of status.guilds) byId.set(guild.id, { id: guild.id, name: guild.name, room: null });
+  for (const room of status.rooms) {
+    const known = byId.get(room.guildId);
+    // 房间名优先：服务器列表偶发读不到时，房间自己带回的 guildName 还能当门牌。
+    const name = room.guildName !== '' ? room.guildName : (known?.name ?? room.guildId);
+    byId.set(room.guildId, { id: room.guildId, name, room });
+  }
+  return [...byId.values()].sort((left, right) => left.name.localeCompare(right.name, 'zh-Hans-CN'));
+}
+
+function roomBadge(room: MusicRoomStatus | null): string {
+  if (room === null) return '没启用';
+  if (room.connected) return '已进房';
+  if (room.defaultChannelId === '') return '待选频道';
+  return '已启用';
+}
+
 export default function MusicPage() {
   const [status, setStatus] = useState<MusicStatus | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
-  const [channelId, setChannelId] = useState('');
+  const [selectedId, setSelectedId] = useState('');
   const [query, setQuery] = useState('');
   const [priority, setPriority] = useState(false);
   const [playlistRef, setPlaylistRef] = useState('');
@@ -62,10 +93,6 @@ export default function MusicPage() {
       const next = await fetchMusicStatus();
       setStatus(next);
       setError('');
-      setChannelId((previous) => {
-        if (previous !== '') return previous;
-        return next.channelId ?? next.channels[0]?.id ?? '';
-      });
     } catch (err) {
       setError(describeMusicError(err));
     }
@@ -85,6 +112,19 @@ export default function MusicPage() {
       window.clearInterval(timer);
     };
   }, [refresh]);
+
+  const servers = useMemo(() => buildServers(status), [status]);
+
+  // 选中的服务器被停用或列表换了内容时，退到第一间已启用的，再退到第一台。
+  useEffect(() => {
+    if (servers.length === 0) {
+      if (selectedId !== '') setSelectedId('');
+      return;
+    }
+    if (servers.some((server) => server.id === selectedId)) return;
+    const firstRoom = servers.find((server) => server.room !== null);
+    setSelectedId((firstRoom ?? servers[0]).id);
+  }, [servers, selectedId]);
 
   useEffect(() => {
     if (login === null) return;
@@ -120,6 +160,12 @@ export default function MusicPage() {
     };
   }, [login, refresh]);
 
+  const selected = servers.find((server) => server.id === selectedId) ?? null;
+  const room = selected?.room ?? null;
+  const cookieConfigured = status !== null && status.cookieConfigured;
+  const hasRoom = status !== null && status.rooms.length > 0;
+  const disabled = busy !== '';
+
   async function act(action: () => Promise<MusicOutcome>): Promise<boolean> {
     setBusy('action');
     setError('');
@@ -138,12 +184,28 @@ export default function MusicPage() {
     }
   }
 
+  async function handleEnable(): Promise<void> {
+    if (selected === null) return;
+    await act(() => musicEnableGuild(selected.id));
+  }
+
+  async function handleDisable(): Promise<void> {
+    if (selected === null) return;
+    await act(() => musicDisableGuild(selected.id));
+  }
+
+  async function handleChannel(channelId: string): Promise<void> {
+    if (selected === null || channelId === '') return;
+    await act(() => musicSetGuildChannel(selected.id, channelId));
+  }
+
   async function handleJoin(): Promise<void> {
-    if (channelId.trim() === '') {
-      setError('先选一个语音频道，或填写频道 ID');
+    if (selected === null || room === null) return;
+    if (room.defaultChannelId === '') {
+      setError('先给这间选一个默认语音频道');
       return;
     }
-    await act(() => musicJoin(channelId.trim()));
+    await act(() => musicJoin(selected.id));
   }
 
   async function handlePlay(): Promise<void> {
@@ -152,7 +214,8 @@ export default function MusicPage() {
       setError('先填歌名或歌手');
       return;
     }
-    if (await act(() => musicPlay(value, priority))) setQuery('');
+    if (selected === null) return;
+    if (await act(() => musicPlay(selected.id, value, priority))) setQuery('');
   }
 
   async function handlePlayPlaylist(): Promise<void> {
@@ -161,7 +224,8 @@ export default function MusicPage() {
       setError('先粘贴 QQ 音乐歌单链接或 ID');
       return;
     }
-    if (await act(() => musicPlayPlaylist(value, priority))) setPlaylistRef('');
+    if (selected === null) return;
+    if (await act(() => musicPlayPlaylist(selected.id, value, priority))) setPlaylistRef('');
   }
 
   async function handleCreatePlaylist(): Promise<void> {
@@ -207,10 +271,15 @@ export default function MusicPage() {
     setLoginStatus(null);
   }
 
-  const configured = status !== null && status.configured;
-  const connected = status !== null && status.connected;
-  const cookieConfigured = status !== null && status.cookieConfigured;
-  const disabled = busy !== '' || !configured;
+  // 当前默认频道可能不在频道列表里（缓存过期或被删）：补一行，别让下拉显示成空白。
+  const channelOptions =
+    room === null
+      ? []
+      : room.channels.some((channel) => channel.id === room.defaultChannelId)
+        ? room.channels
+        : room.defaultChannelId === ''
+          ? []
+          : [{ id: room.defaultChannelId, name: room.channelName ?? room.defaultChannelId }, ...room.channels];
 
   return (
     <div className="page music">
@@ -218,23 +287,20 @@ export default function MusicPage() {
         <div className="backup-head">
           <h2>QQ 音乐登录</h2>
           <span className={cookieConfigured ? 'badge ok-badge' : status === null ? 'badge' : 'badge warn-badge'}>
-            {status === null ? '读取中' : !configured ? '未启用' : cookieConfigured ? '已登录' : '未登录'}
+            {status === null ? '读取中' : cookieConfigured ? '已登录' : '未登录'}
           </span>
         </div>
         <p className="hint">
           {cookieConfigured
             ? '已保存 QQ 音乐 Cookie，可以播放 VIP 歌曲。换账号时重新扫码即可。'
-            : '未登录时只能播放免费歌；用手机 QQ 扫码后，热门和 VIP 歌曲才能播放。Cookie 只保存在服务器上。'}
+            : '未登录时只能播放免费歌；用手机 QQ 扫码后，热门和 VIP 歌曲才能播放。Cookie 只保存在服务器上，所有服务器共用这一份。'}
         </p>
-        {!configured && status !== null ? (
-          <p className="hint">先在 .env 配置 DISCORD_VOICE_GUILD_ID 与 DISCORD_VOICE_CHANNEL_ID，音乐服务才会启用。</p>
-        ) : null}
         {login === null ? (
           <div className="actions music-actions">
             <button
               type="button"
               className="primary"
-              disabled={loginBusy || !configured}
+              disabled={loginBusy || status === null}
               onClick={() => void handleQrLogin()}
             >
               {loginBusy ? '正在获取二维码…' : '扫码登录 QQ 音乐'}
@@ -256,185 +322,271 @@ export default function MusicPage() {
         )}
       </section>
 
-      <section className="card">
-        <div className="backup-head">
-          <h2>语音房音乐</h2>
-          <span className={connected ? 'badge ok-badge' : status === null ? 'badge' : 'badge warn-badge'}>
-            {status === null ? '读取中' : !configured ? '未启用' : connected ? '已进房' : '未进房'}
-          </span>
-        </div>
-        <p className="hint">
-          聊天里直接说「放首……」「换一首」「别放了」，模型会自己判断要不要调用音乐工具。这里留给管理员补位：手动进房、点歌、看队列和管理收藏歌单。
-        </p>
-        {error === '' ? null : <p className="error">{error}</p>}
-        {notice === '' ? null : <p className="ok">{notice}</p>}
+      {error === '' ? null : <p className="error">{error}</p>}
+      {notice === '' ? null : <p className="ok">{notice}</p>}
 
-        <div className="row music-form">
-          <label className="field">
-            <span>语音频道</span>
-            <select value={channelId} disabled={disabled} onChange={(e) => setChannelId(e.target.value)}>
-              {status === null || status.channels.length === 0 ? <option value={channelId}>读取不到频道列表</option> : null}
-              {status?.channels.map((channel) => (
-                <option key={channel.id} value={channel.id}>
-                  {channel.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>频道 ID（下拉为空时手填）</span>
-            <input
-              value={channelId}
-              disabled={disabled}
-              placeholder="例如 123456789012345678"
-              onChange={(e) => setChannelId(e.target.value)}
-            />
-          </label>
-        </div>
-        <div className="actions music-actions">
-          <button type="button" className="primary" disabled={disabled} onClick={() => void handleJoin()}>
-            进房 / 切换
-          </button>
-          <button type="button" className="ghost" disabled={disabled} onClick={() => void act(() => musicLeave())}>
-            退房
-          </button>
-          <button type="button" className="ghost" disabled={busy !== ''} onClick={() => void refresh()}>
-            刷新状态
-          </button>
-        </div>
-
-        <div className="row music-form">
-          <label className="field">
-            <span>手动点歌</span>
-            <input
-              value={query}
-              disabled={disabled}
-              placeholder="歌名，或「歌手 歌名」"
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handlePlay();
-              }}
-            />
-          </label>
-        </div>
-        <div className="actions music-actions">
-          <button type="button" className="primary" disabled={disabled} onClick={() => void handlePlay()}>
-            播放
-          </button>
-          <button type="button" className="ghost" disabled={disabled} onClick={() => void act(() => musicSkip())}>
-            跳过
-          </button>
-          <button type="button" className="ghost" disabled={disabled} onClick={() => void act(() => musicStop())}>
-            停止
-          </button>
-          <label className="row checkbox music-priority">
-            <input
-              type="checkbox"
-              checked={priority}
-              disabled={disabled}
-              onChange={(e) => setPriority(e.target.checked)}
-            />
-            <span>插队到下一首</span>
-          </label>
-        </div>
-
-        <div className="row music-form">
-          <div className="field">
-            <span>随机播放</span>
-            <button
-              type="button"
-              className={status?.shuffle === true ? 'primary' : 'ghost'}
-              disabled={disabled}
-              onClick={() => void act(() => musicSetMode({ shuffle: status?.shuffle !== true }))}
-            >
-              {status?.shuffle === true ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}
-            </button>
+      <div className="music-board">
+        <aside className="card music-servers">
+          <div className="backup-head">
+            <h2>服务器</h2>
+            <span className="badge">{servers.length} 台</span>
           </div>
-          <label className="field">
-            <span>循环</span>
-            <select
-              value={status?.repeat ?? 'off'}
-              disabled={disabled}
-              onChange={(e) => void act(() => musicSetMode({ repeat: e.target.value as MusicRepeatMode }))}
-            >
-              {REPEAT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <p className="hint">随机和循环也可以在聊天里直接说；列表循环遇到随机时，每轮重新洗牌。</p>
-
-        <div className="row music-form">
-          <label className="field">
-            <span>QQ 音乐歌单链接或 ID</span>
-            <input
-              value={playlistRef}
-              disabled={disabled}
-              placeholder="https://y.qq.com/n/ryqq/playlist/1234567890"
-              onChange={(e) => setPlaylistRef(e.target.value)}
-            />
-          </label>
-        </div>
-        <div className="actions music-actions">
-          <button type="button" className="primary" disabled={disabled} onClick={() => void handlePlayPlaylist()}>
-            播放 QQ 歌单
-          </button>
-          <span className="hint music-note">歌单里的歌会整队加入，轮到哪首再解析播放地址。</span>
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>正在播放</h2>
-        {status === null ? null : (
           <p className="hint">
-            播放模式：{status.shuffle ? '随机播放' : '顺序播放'} · {repeatLabel(status.repeat)}
+            bot 加入的服务器都在这里。只有启用过的服务器，聊天里那台的点歌才会生效；每台的连接、队列、播放模式各管各的。
           </p>
-        )}
-        {status === null ? (
-          <p className="hint">正在读取音乐状态…</p>
-        ) : status.current === null ? (
-          <p className="hint">现在没有播放中的歌。</p>
-        ) : (
-          <p className="music-current">{formatTrack(status.current)}</p>
-        )}
-        <h2 className="music-queue-title">队列</h2>
-        {status === null || status.queue.length === 0 ? (
-          <p className="hint">队列是空的。</p>
-        ) : (
-          <ol className="items music-queue">
-            {status.queue.map((track, index) => (
-              <li key={track.mid + '-' + String(index)}>
-                <span className="music-index">{index + 1}</span>
-                <span>{formatTrack(track)}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+          {status === null ? (
+            <p className="hint">正在读取服务器…</p>
+          ) : servers.length === 0 ? (
+            <p className="hint">bot 还没加入任何服务器，先把它邀请进去。</p>
+          ) : (
+            <ul className="items music-server-list">
+              {servers.map((server) => (
+                <li key={server.id}>
+                  <button
+                    type="button"
+                    className={server.id === selectedId ? 'music-server is-active' : 'music-server'}
+                    onClick={() => setSelectedId(server.id)}
+                  >
+                    <span className="music-server-name">{server.name}</span>
+                    <span className={server.room === null ? 'badge' : 'badge ok-badge'}>{roomBadge(server.room)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+
+        <section className="card music-room">
+          {selected === null ? (
+            <>
+              <div className="backup-head">
+                <h2>语音房音乐</h2>
+                <span className={hasRoom ? 'badge ok-badge' : 'badge warn-badge'}>
+                  {status === null ? '读取中' : hasRoom ? '已启用 ' + String(status.rooms.length) + ' 台' : '未启用'}
+                </span>
+              </div>
+              <p className="hint">
+                左边挑一台服务器就能进它的语音房：选默认频道、进房、点歌、看队列。聊天里直接说「放首……」「换一首」「别放了」，模型会按说话的服务器自己判断。
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="backup-head">
+                <h2>{selected.name}</h2>
+                <span className={room === null ? 'badge' : 'badge ok-badge'}>{roomBadge(room)}</span>
+              </div>
+              <p className="hint">
+                这里的按钮只作用在这一台服务器；聊天里的点歌也按说话的服务器分流。服务器 ID：{selected.id}
+              </p>
+
+              {room === null ? (
+                <>
+                  <p className="hint">这间还没启用。启用后就能选默认语音频道、进房、点歌。</p>
+                  <div className="actions music-actions">
+                    <button type="button" className="primary" disabled={disabled} onClick={() => void handleEnable()}>
+                      启用这台服务器
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="row music-form">
+                    <label className="field">
+                      <span>默认语音频道</span>
+                      <select
+                        value={room.defaultChannelId}
+                        disabled={disabled}
+                        onChange={(e) => void handleChannel(e.target.value)}
+                      >
+                        {room.defaultChannelId === '' ? <option value="">还没选默认频道</option> : null}
+                        {channelOptions.length === 0 && room.defaultChannelId === '' ? (
+                          <option value="">读取不到频道列表</option>
+                        ) : null}
+                        {channelOptions.map((channel) => (
+                          <option key={channel.id} value={channel.id}>
+                            {channel.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="actions music-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={disabled || room.defaultChannelId === ''}
+                      onClick={() => void handleJoin()}
+                    >
+                      进房 / 回到默认频道
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={disabled || !room.connected}
+                      onClick={() => void act(() => musicLeave(selected.id))}
+                    >
+                      退出语音房
+                    </button>
+                    <button type="button" className="ghost" disabled={busy !== ''} onClick={() => void refresh()}>
+                      刷新状态
+                    </button>
+                    <button type="button" className="danger" disabled={disabled} onClick={() => void handleDisable()}>
+                      停用这间
+                    </button>
+                  </div>
+
+                  <h3>点歌与播放</h3>
+                  <div className="row music-form">
+                    <label className="field">
+                      <span>手动点歌</span>
+                      <input
+                        value={query}
+                        disabled={disabled}
+                        placeholder="歌名，或「歌手 歌名」"
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handlePlay();
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="actions music-actions">
+                    <button type="button" className="primary" disabled={disabled} onClick={() => void handlePlay()}>
+                      播放
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={disabled}
+                      onClick={() => void act(() => musicSkip(selected.id))}
+                    >
+                      跳过
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={disabled}
+                      onClick={() => void act(() => musicStop(selected.id))}
+                    >
+                      停止
+                    </button>
+                    <label className="row checkbox music-priority">
+                      <input
+                        type="checkbox"
+                        checked={priority}
+                        disabled={disabled}
+                        onChange={(e) => setPriority(e.target.checked)}
+                      />
+                      <span>插队到下一首</span>
+                    </label>
+                  </div>
+
+                  <div className="row music-form">
+                    <div className="field">
+                      <span>随机播放</span>
+                      <button
+                        type="button"
+                        className={room.shuffle ? 'primary' : 'ghost'}
+                        disabled={disabled}
+                        onClick={() => void act(() => musicSetMode(selected.id, { shuffle: !room.shuffle }))}
+                      >
+                        {room.shuffle ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}
+                      </button>
+                    </div>
+                    <label className="field">
+                      <span>循环</span>
+                      <select
+                        value={room.repeat}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          void act(() => musicSetMode(selected.id, { repeat: e.target.value as MusicRepeatMode }))
+                        }
+                      >
+                        {REPEAT_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <p className="hint">随机和循环也可以在聊天里直接说；列表循环遇到随机时，每轮重新洗牌。</p>
+
+                  <div className="row music-form">
+                    <label className="field">
+                      <span>QQ 音乐歌单链接或 ID</span>
+                      <input
+                        value={playlistRef}
+                        disabled={disabled}
+                        placeholder="https://y.qq.com/n/ryqq/playlist/1234567890"
+                        onChange={(e) => setPlaylistRef(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className="actions music-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={disabled}
+                      onClick={() => void handlePlayPlaylist()}
+                    >
+                      播放 QQ 歌单
+                    </button>
+                    <span className="hint music-note">歌单里的歌会整队加入这间的队列，轮到哪首再解析播放地址。</span>
+                  </div>
+
+                  <h3>正在播放</h3>
+                  <p className="hint">
+                    播放模式：{room.shuffle ? '随机播放' : '顺序播放'} · {repeatLabel(room.repeat)}
+                  </p>
+                  {room.current === null ? (
+                    <p className="hint">现在没有播放中的歌。</p>
+                  ) : (
+                    <p className="music-current">{formatTrack(room.current)}</p>
+                  )}
+                  <h3 className="music-queue-title">队列（{room.queue.length} 首）</h3>
+                  {room.queue.length === 0 ? (
+                    <p className="hint">队列是空的。</p>
+                  ) : (
+                    <ol className="items music-queue">
+                      {room.queue.map((track, index) => (
+                        <li key={track.mid + '-' + String(index)}>
+                          <span className="music-index">{index + 1}</span>
+                          <span>{formatTrack(track)}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </section>
+      </div>
 
       <section className="card">
         <h2>收藏歌单</h2>
-        <p className="hint">名字和来源都填 QQ 歌单链接时，会按那份歌单复制一份到 bot 自己的存储；来源留空就是空歌单，之后一首首加。</p>
+        <p className="hint">
+          歌单是全局的，所有服务器共用；播放时会加进左边选中的那间的队列。名字和来源都填 QQ 歌单链接时，会按那份歌单复制一份到 bot
+          自己的存储；来源留空就是空歌单，之后一首首加。
+        </p>
         <div className="row music-form">
           <label className="field">
             <span>歌单名字</span>
-            <input value={playlistName} disabled={busy !== ''} onChange={(e) => setPlaylistName(e.target.value)} />
+            <input value={playlistName} disabled={disabled} onChange={(e) => setPlaylistName(e.target.value)} />
           </label>
           <label className="field">
             <span>来源（可选）</span>
             <input
               value={playlistSource}
-              disabled={busy !== ''}
+              disabled={disabled}
               placeholder="QQ 歌单链接 / ID"
               onChange={(e) => setPlaylistSource(e.target.value)}
             />
           </label>
         </div>
         <div className="actions music-actions">
-          <button type="button" className="primary" disabled={busy !== ''} onClick={() => void handleCreatePlaylist()}>
+          <button type="button" className="primary" disabled={disabled} onClick={() => void handleCreatePlaylist()}>
             新建歌单
           </button>
         </div>
@@ -453,15 +605,15 @@ export default function MusicPage() {
                   <button
                     type="button"
                     className="small"
-                    disabled={disabled}
-                    onClick={() => void act(() => musicPlayPlaylist(playlist.id))}
+                    disabled={disabled || selected === null || room === null}
+                    onClick={() => void act(() => musicPlayPlaylist(selected?.id ?? '', playlist.id))}
                   >
-                    播放
+                    播放到当前服务器
                   </button>
                   <button
                     type="button"
                     className="small danger"
-                    disabled={busy !== ''}
+                    disabled={disabled}
                     onClick={() => void act(() => deleteMusicPlaylist(playlist.id))}
                   >
                     删除
@@ -472,7 +624,7 @@ export default function MusicPage() {
                     <span>加一首到「{playlist.name}」</span>
                     <input
                       value={songDrafts[playlist.id] ?? ''}
-                      disabled={busy !== ''}
+                      disabled={disabled}
                       placeholder="歌名，或「歌手 歌名」"
                       onChange={(e) => setSongDrafts((previous) => ({ ...previous, [playlist.id]: e.target.value }))}
                     />
@@ -480,7 +632,7 @@ export default function MusicPage() {
                   <button
                     type="button"
                     className="ghost music-add-song"
-                    disabled={busy !== ''}
+                    disabled={disabled}
                     onClick={() => void handleAddSong(playlist.id)}
                   >
                     加歌

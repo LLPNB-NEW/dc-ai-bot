@@ -6599,16 +6599,16 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 96.1 需求与边界
 
-在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、插队、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能选频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
+在 Discord 语音房里放 QQ 音乐。用户不再需要背固定命令：想要点歌、插队、切歌、停止、看队列，或让 bot 进/退语音房时，直接正常说话即可，由主聊天模型自己判断要不要调用 `music` 工具。除了聊天里的自然语言，后台「音乐」页也能列出 bot 已加入的服务器、逐台启用并选默认频道、进/退房、看当前与队列、跳过/清空、切换随机与循环，并管理歌单。热门/VIP 歌需要 QQ 音乐登录态，后台可以直接用手机 QQ 扫码登录，不再必须手工改 `.env`。
 
-- 只在一个 guild 生效（`DISCORD_VOICE_GUILD_ID`）。默认语音频道仍由 `DISCORD_VOICE_CHANNEL_ID` 指定，但模型和后台都可以改到该 guild 里 bot 看得见的其他语音/舞台频道。
+- 多服务器：后台「音乐」页列出 bot 已加入的每个服务器，逐台启用并各选一个默认频道；每台服务器有独立的语音连接、播放队列与随机/循环设置，可同时在不同服务器里放歌（§100）。`DISCORD_VOICE_GUILD_ID` / `DISCORD_VOICE_CHANNEL_ID` 只在首次启动时给那一间播种，之后以 `/data/music-settings.json` 为准。
 - 歌曲来源是 QQ 音乐：单曲搜索与 vkey 播放地址、QQ 歌单链接/ID；另有 bot 自己的收藏歌单，存在 SQLite（§98）。
 - 语音里只放歌，不说话（TTS 仍是独立的语音回复功能，见 §44、§90）。
 - 只支持 Node 自托管。语音连接需要常驻进程、UDP 和原生 Opus/DAVE 模块，Cloudflare Workers 跑不了；Workers 侧只装配空的音乐端口，聊天不下发 `music` 工具，`/api/music/*` 统一回 501。
 
 ### 96.2 判断与聊天链路
 
-- `src/core/music/port.ts`：平台无关的端口契约。`MusicPort` 只有 `available(guildId)`、`describe(guildId)`、`execute(guildId, action)` 给聊天用；`status/join/leave/skip/stop/play/playPlaylist/createPlaylist/addPlaylistSong/deletePlaylist/deletePlaylistSong` 给后台用。这个文件不 import `node:*` 或 `@discordjs/voice`，Workers 可以安全引用类型。
+- `src/core/music/port.ts`：平台无关的端口契约。`MusicPort` 只有 `available(guildId)`、`describe(guildId)`、`execute(guildId, action)` 给聊天用；`status()`、`enableGuild/disableGuild/setGuildChannel`、房间级的 `join/leave/skip/stop/play/playPlaylist/setMode`（全部 `guildId` 在前）以及全局的歌单四方法与扫码登录给后台用。`MusicStatus` 是 `{ configured, rooms, guilds, playlists, cookieConfigured? }`：`rooms` 每项一台服务器的连接/频道/队列/模式，`guilds` 是 bot 已加入的服务器。这个文件不 import `node:*` 或 `@discordjs/voice`，Workers 可以安全引用类型。
 - `src/core/chat/context-tool.ts`：`buildContextTools(body, musicDescription)` 在描述非空时追加 `music` 工具。参数是 `action`（`play/playlist/skip/stop/queue/now/join/leave/mode`）以及可选的 `query`、`playlist`、`channelId`、`shuffle`、`repeat`（`off/one/all`）、`priority`；`musicActionOf(calls)` 负责解析，字符串字段 trim 后截到 500 字，`shuffle` / `priority` 只认布尔值（`false` 也保留），`repeat` 只认三个枚举，坏 JSON 或非法 action 返回 `null`。`mode` 没带任何有效模式字段时仍返回 `{ action: 'mode' }`，由服务端给出可读的失败提示。工具描述只留「语音房音乐控制。」和实时状态，什么时候调用、参数怎么填由预设里的「点歌」段负责。
 - `src/core/chat/service.ts`：只有上下文工具模式（`channel_memory_settings.context_tool = 1`）且 `deps.music.available(ctx.guildId)` 成立时，才读取 `describe()` 并挂上 `music` 工具；system 不再写音乐提示，预设的「点歌」段随整份预设进入 `context` 工具描述。没接线、没配置或不是本服时，工具表与 system 与没有这个功能时逐字相同。
 - 执行顺序：第一段流结束后先解析 `music` 调用并执行 `execute()`；同一轮不再处理 `draw_image` / 音频工具，避免模型既点歌又画图。执行结果只写日志（`音乐工具 action=… shuffle=… repeat=… priority=… query=… playlist=… ok=…`），不直接当正文；参数会截到 120 字，足以判断模型到底传了什么。
@@ -6619,49 +6619,50 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 96.3 音乐服务与歌单
 
-- `src/node/music/service.ts`：`MusicService` 实现 `MusicPort`。固定 guild；默认频道取 `DISCORD_VOICE_CHANNEL_ID`，`join(channelId)` 可以换到任意可见语音频道（换频道先销毁旧连接）。`joinVoiceChannel({ selfDeaf: true, selfMute: false })`，`createAudioPlayer` 串行播放；ffmpeg 把 QQ 音乐流转成 Ogg/Opus（`-c:a libopus -b:a 96k -ar 48000 -ac 2 -f ogg`），`createAudioResource(..., { inputType: StreamType.OggOpus })` 直接交给语音连接。
-- 队列元素是 `{ song, url?, priority? }`：单曲点歌时立即解析播放地址，QQ 歌单批量入队时先留空，轮到再解析；每首歌带 generation，跳过之后旧解析结果不会继续 spawn 播放器。播完的曲目进 `history`；`repeat=all` 在队列播空后用 `history` 重排，随机模式下每轮重新洗牌；`repeat=one` 把刚播完的曲目放回队首；手动切歌的曲目只进历史，不会在单曲循环下原地重播。开启随机只洗还没播的队列，不打断当前曲目。队列空 5 分钟后自动退房；`stop` 清空队列、历史并退房。`skip` 走单独的 `skipPlayback()`，切歌时会临时跳过单曲循环。
-- 插队：`play(query, priority)` / `playPlaylist(ref, priority)` 在 `priority=true` 时用 `queue.unshift()` 把新歌或整份歌单放到当前曲目之后，当前歌继续播完；单曲点歌回「已插队，下一首播放」，歌单回「已插队歌单…接下来播放」。单曲循环下如果队首是插队歌，`Idle` 不会再把刚播完的当前歌塞回队首，而是先放完插队歌，再把当前歌插到连续 priority 块之后继续循环。后台 `/api/music/play` 与 `/api/music/playlist` 也接受可选 `priority`；不是布尔值时 400。
+- `src/node/music/service.ts`：`MusicService` 实现 `MusicPort`，也是房间表的管理者：`rooms: Map<guildId, MusicRoom>`、服务器列表缓存（5 分钟）、全局歌单与 QQ 登录态共享。启动时若 `seeded` 未置且 env 两个 ID 都在，就把 env 那间按旧扁平设置播种并立刻落盘（管理员停用后重启不会被加回来）。`enableGuild(guildId, channelId?)` 先校验服务器在 bot 列表里、频道在该服语音/舞台频道里，写盘成功才改内存；省略频道=先启用、之后再选默认频道。`status()` 并发取服务器列表、歌单与每间 `room.status(guildName)`，按服务器名（`zh-Hans-CN`）排序。`handleVoiceEvent` 用 `data.guild_id` 分流到对应房间；未启用服务器的统一文案是「这个服务器没有启用语音房音乐。」
+- `src/node/music/room.ts`：`createMusicRoom(options)` 持有单台服务器的一切——语音连接、`createAudioPlayer` 串行队列、ffmpeg 转码、随机/循环与默认频道。`joinVoiceChannel({ selfDeaf: true, selfMute: false })` 换频道先销毁旧连接；ffmpeg 把 QQ 音乐流转成 Ogg/Opus（`-c:a libopus -b:a 96k -ar 48000 -ac 2 -f ogg`），`createAudioResource(..., { inputType: StreamType.OggOpus })` 直接交给语音连接。没有默认频道时进房回「这间还没选默认语音频道，先指定一个频道再进。」`requeueFinished` 也搬到这里，`service.ts` 再导出以免旧测试改 import。
+- 每间服务器一条队列，队列元素是 `{ song, url?, priority? }`：单曲点歌时立即解析播放地址，QQ 歌单批量入队时先留空，轮到再解析；每首歌带 generation，跳过之后旧解析结果不会继续 spawn 播放器。播完的曲目进 `history`；`repeat=all` 在队列播空后用 `history` 重排，随机模式下每轮重新洗牌；`repeat=one` 把刚播完的曲目放回队首；手动切歌的曲目只进历史，不会在单曲循环下原地重播。开启随机只洗还没播的队列，不打断当前曲目。队列空 5 分钟后自动退房；`stop` 清空队列、历史并退房。`skip` 走单独的 `skipPlayback()`，切歌时会临时跳过单曲循环。以上队列、历史与模式都是每间服务器各一份，互不影响。
+- 插队：`play(query, priority)` / `playPlaylist(ref, priority)` 在 `priority=true` 时用 `queue.unshift()` 把新歌或整份歌单放到当前曲目之后，当前歌继续播完；单曲点歌回「已插队，下一首播放」，歌单回「已插队歌单…接下来播放」。单曲循环下如果队首是插队歌，`Idle` 不会再把刚播完的当前歌塞回队首，而是先放完插队歌，再把当前歌插到连续 priority 块之后继续循环。后台 `/api/music/play` 与 `/api/music/playlist` 也接受可选 `priority`（body 要带 `guildId`）；不是布尔值时 400。
 - `describe(guildId)` 给模型的是短状态：是否已连接、当前曲目、队列长度、可见语音频道、收藏歌单；不附调用说明，判断规则在预设的「点歌」段。
 - 语音网关 WebSocket 仍必须经代理：`src/node/music/ws-proxy.ts` 在 `@discordjs/voice` 之前把 `ws` 的构造器换成带 `HttpsProxyAgent` 的版本；`service.ts` 用 `await import('@discordjs/voice')` 保证补丁先执行。代理地址取 `HTTPS_PROXY`/`HTTP_PROXY`，没有代理时不做任何改动。语音 UDP 走 Discord 在 voice READY 里下发的 IP，不经过这个代理。
 - `src/node/music/qq-music.ts`：搜索走 `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp`；旧 `client_search_cp` 自 2026-12 起对正常请求也返回 HTTP 500，两者响应结构相同。`search/find/resolve` 依次用 M800、M500、C400 取地址，HEAD 2xx 才算可播；VIP 无 Cookie 时给可读提示。vkey 的 `filename` 必须用搜索/歌单返回的 `media_mid`（没有时回退 `strMediaMid`，再回退 `songmid`）：用 `songmid` 当文件名虽然也能拿到 purl，但 QQ CDN 会返回 404，表现为「没找到能播放的」。新增 `playlist(ref)` 解析 QQ 歌单：支持 `disstid=` / `id=` 链接、`/playlist/<数字>` 与裸数字，接口是 `c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg`。QQ 返回的歌单名/歌名里可能带 `&#10049;` 这类数字实体，解析时统一解码，后台与聊天里不显示原始实体。`setCookie(cookie, uin?)` 让扫码登录成功后立即替换登录态，不用重启。
 - `src/node/music/qq-login.ts`：手机 QQ 扫码登录。流程是 `ptqrshow` 取二维码与 `qrsig` -> `ptqrlogin` 轮询（66 未扫、67 已扫待确认、65 过期、68 拒绝、0 成功）-> `check_sig` 取 `p_skey` -> `graph.qq.com/oauth2.0/authorize` 取 `code` -> `musicu.fcg` 的 `QQConnectLogin.LoginServer/QQLogin` 换 `musickey`，最后拼成 `uin` / `qqmusic_uin` / `qm_keyst` / `qqmusic_key`。`check_sig` 有时只回 302 和 `pt_oauth_token`，没有 `p_skey`；这时最多跟 5 跳 qq.com 重定向，沿途收 Cookie，若 Location 直接带 `code` 就跳过 `authorize`。CookieJar 的空值不覆盖已有非空值，避免跳转链后段把有效 `p_skey` 清掉。`hash33` 必须保留：`ptqrtoken` 用初始 0，`g_tk` 用 5381；`auth_time` 取整到秒。二维码 180 秒有效，内存里最多同时保留 3 个会话；Cookie 只在服务端使用，`poll` 的结果永远不会带回浏览器。
 - `src/node/music/qq-cookie.ts`：扫码成功后把 Cookie 写到 `dirname(env.dbPath)/qq-music-cookie.json`（生产是 `/data/qq-music-cookie.json`），临时文件 + rename，文件权限 600；坏文件只 warn 后当未登录，不阻塞启动。
 - `src/node/music/playlists.ts`：收藏歌单在 SQLite（`music_playlists` / `music_playlist_songs`，迁移 `0051`，见 §98）。同名歌单由 `name_key` 唯一索引拒绝，同一首歌由 `(playlist_id, mid)` 唯一索引拒绝；删歌用 0 基下标，删行与后续 `position` 前移在同一个 `batch` 里。
-- `src/node/music/settings.ts`：随机/循环模式存在 `dirname(env.dbPath)/music-settings.json`（生产是 `/data/music-settings.json`），结构是 `{ shuffle, repeat }`。缺文件或坏 JSON 回默认 `{ shuffle: false, repeat: 'off' }`，`repeat` 只接受 `one`/`all`，其它值回 `off`；写入同样是临时文件 + rename、权限 600。
-- `src/node/main.ts`：先建 gateway（`onVoiceEvent` 用闭包引用 music），只有 `DISCORD_VOICE_GUILD_ID` 与 `DISCORD_VOICE_CHANNEL_ID` 都非空才 `createMusicService`；`createMusicService` 现在是 async，启动时先读 Cookie 文件，读不到再回退 `QQ_MUSIC_COOKIE`，然后把实例同时交给 `createChatService` 与 `createAdminApp`。普通消息不再有 `onMessage` 拦截，所有点歌判断都在模型侧完成。停机时 `await music.shutdown()`，再停 gateway。
+- `src/node/music/settings.ts`：房间配置存在 `dirname(env.dbPath)/music-settings.json`（生产是 `/data/music-settings.json`），结构是 `{ version: 2, seeded: true, rooms: { <guildId>: { shuffle, repeat, channelId } }, updatedAt }`。缺文件或坏 JSON 回 `{ rooms: {}, seeded: false }`；旧扁平 `{ shuffle, repeat }` 被读成 `legacy`，只用于给 env 那间播种，不认领其它服务器；`repeat` 只接受 `one`/`all`，其它值回 `off`。写入同样是临时文件 + rename、权限 600，`writeChain` 串行。
+- `src/node/main.ts`：先建 gateway（`onVoiceEvent` 用闭包引用 music），`createMusicService` 无条件创建（env 只当默认服务器与初始频道）；`createMusicService` 现在是 async，启动时先读 Cookie 文件，读不到再回退 `QQ_MUSIC_COOKIE`，然后把实例同时交给 `createChatService` 与 `createAdminApp`。普通消息不再有 `onMessage` 拦截，所有点歌判断都在模型侧完成。停机时 `await music.shutdown()`，再停 gateway。
 
 ### 96.4 后台音乐控制卡
 
-- 后台频道列表只收 Discord 的语音（type 2）与舞台（type 13）频道，按 position 排序；公告频道（type 5）不当作语音频道。
+- 后台先列服务器：`GET /api/music/status` 的 `guilds` 来自 Discord REST `GET /users/@me/guilds?limit=200`（`src/workers/gateway/channel-rest.ts` 的 `listGuilds`），过滤空 id/name 后按名字排序，缓存 5 分钟。频道列表只收该服的语音（type 2）与舞台（type 13）频道，按 position 排序；公告频道（type 5）不当作语音频道。
 - `src/workers/http/music-routes.ts`：`registerMusicRoutes(app, music)`。没接线时整组 `/api/music/*` 回 501 `{ error: 'MUSIC_UNAVAILABLE' }`；坏 body/空字段回 400 `{ error: 'BAD_REQUEST' }`；音乐服务自己的失败仍是 200 + `{ ok: false, message }`，前端要展示原因而不是再包一层 HTTP 错误码。
-- 路由：`GET /api/music/status`；`POST /join {channelId?}`、`/leave`、`/skip`、`/stop`、`/play {query, priority?}`、`/playlist {ref, priority?}`、`/mode { shuffle?, repeat? }`；`GET/POST /api/music/playlists`；`POST /api/music/playlists/:id/songs {query}`；`DELETE /api/music/playlists/:id/songs/:index`；`DELETE /api/music/playlists/:id`；扫码登录用 `POST /api/music/login/qr` 取二维码，`GET /api/music/login/qr/:id` 轮询。扫码接口失败：开始失败 502 `QR_LOGIN_FAILED`，轮询异常仍是 200 + `{ status: 'error', message }`。
-- `web/src/pages/MusicPage.tsx`：后台新增「音乐」标签页，10 秒轮询（页面隐藏时暂停）。最上面是「QQ 音乐登录」卡：未登录时显示扫码按钮，取到二维码后每 1.5 秒轮询，成功后提示并刷新状态；已登录时显示「已登录」，可以播放 VIP 歌。下面可以看连接状态、当前曲目与队列，选语音频道或手填频道 ID 进/切房，退房、刷新、点歌、跳过、停止；手动控制区有「插队到下一首」勾选、「随机播放」开关和「不循环/单曲循环/列表循环」下拉，正在播放卡会显示当前模式；勾选插队后，手动点歌与播放 QQ 歌单都会排到当前曲目之后；可以粘贴 QQ 歌单链接/ID 播放；收藏歌单区支持新建（名字 + 可选 QQ 来源）、播放、删除、按歌名加歌。
-- 未启用时页面仍渲染控制项，点击会显示「当前部署没有启用语音房音乐」；这是可接受的降级提示。
+- 路由：`GET /api/music/status`；`POST /api/music/guilds/enable {guildId, channelId?}`、`/guilds/disable {guildId}`、`/guilds/channel {guildId, channelId}`；房间操作都要 `guildId`：`POST /join {guildId, channelId?}`、`/leave`、`/skip`、`/stop`、`/play {guildId, query, priority?}`、`/playlist {guildId, ref, priority?}`、`/mode {guildId, shuffle?, repeat? }`；`GET/POST /api/music/playlists`；`POST /api/music/playlists/:id/songs {query}`；`DELETE /api/music/playlists/:id/songs/:index`；`DELETE /api/music/playlists/:id`；扫码登录用 `POST /api/music/login/qr` 取二维码，`GET /api/music/login/qr/:id` 轮询。扫码接口失败：开始失败 502 `QR_LOGIN_FAILED`，轮询异常仍是 200 + `{ status: 'error', message }`。
+- `web/src/pages/MusicPage.tsx`：后台「音乐」标签页，10 秒轮询（页面隐藏时暂停）。最上面是「QQ 音乐登录」卡（登录是全局的，与是否启用服务器无关）：未登录时显示扫码按钮，取到二维码后每 1.5 秒轮询，成功后提示并刷新状态；已登录时显示「已登录」，可以播放 VIP 歌。下面 `.music-board` 两栏：左栏服务器列表把 `status.guilds` 与 `status.rooms` 合并，房间名优先，按 `zh-Hans-CN` 排序，每行带徽标「没启用 / 待选频道 / 已进房 / 已启用」；右栏是选中那间的面板——没启用只有「启用这台服务器」；启用后是默认频道下拉（当前值不在列表里也会补一行）、进房/退出语音房/刷新状态/停用这间、手动点歌 + 播放/跳过/停止 + 「插队到下一首」勾选、随机开关与循环下拉、QQ 歌单链接播放、正在播放与队列。底部收藏歌单卡是全局的，播放按钮文案是「播放到当前服务器」。`selectedId` 在列表变化时退回第一间已启用、再退第一台。
+- 没有任何启用房间时右侧面板只显示「启用这台服务器」；收藏歌单仍可新建/加歌，播放按钮禁用。整组 `/api/music/*` 回 501 时页面显示「当前部署没有启用语音房音乐」。
 
 ### 96.5 配置与数据
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `DISCORD_VOICE_GUILD_ID` | 是 | 允许点歌的服务器 ID |
-| `DISCORD_VOICE_CHANNEL_ID` | 是 | 默认语音频道 ID；聊天/后台可改到其他可见语音频道 |
+| `DISCORD_VOICE_GUILD_ID` | 否 | 首次启动给这一间播种的房间（服务器 ID）；之后以 `music-settings.json` 为准，停用后重启不会被加回来 |
+| `DISCORD_VOICE_CHANNEL_ID` | 否 | 播种房间的初始默认语音频道；聊天/后台可改到该服其他可见语音频道 |
 | `QQ_MUSIC_COOKIE` | 否 | QQ 音乐账号 Cookie；扫码登录不可用时的回退，VIP 歌需要，只进 `.env`，不要提交 |
 | `QQ_MUSIC_UIN` | 否 | 账号 uin；缺省从 Cookie 的 `uin`/`qqmusic_uin` 解析 |
 | `FFMPEG_PATH` | 否 | 缺省用镜像里的 `ffmpeg` |
 
-两个 Discord ID 任一为空时只打一行「语音房点歌不启用」，bot 其余功能不受影响。§96 本身没有新迁移；§97 另加了 5 个；§98 又把收藏歌单搬进库，迁移总数 51。队列与播放历史只在进程内存里，重启即清空；收藏歌单在 SQLite（§98），随机/循环模式在 `/data/music-settings.json`，扫码得到的 Cookie 在 `/data/qq-music-cookie.json`，都随数据卷保留。启动时 Cookie 文件优先于 `QQ_MUSIC_COOKIE`；扫码成功会立即替换内存登录态并写文件。
+两个 Discord ID 都可空：都不填就不播种任何房间，等后台逐台启用；其余功能不受影响。§96 本身没有新迁移；§97 另加了 5 个；§98 又把收藏歌单搬进库，§100 不新增迁移，总数仍 51。队列与播放历史只在进程内存里，重启即清空且每服一份；收藏歌单在 SQLite（§98），每服房间配置在 `/data/music-settings.json`（v2），扫码得到的 Cookie 在 `/data/qq-music-cookie.json`，都随数据卷保留。启动时 Cookie 文件优先于 `QQ_MUSIC_COOKIE`；扫码成功会立即替换内存登录态并写文件。
 
 ### 96.6 已知边界
 
 - 没有硬命令兜底：模型不调用 `music` 工具就不会点歌。上下文工具模式关闭、模型未按提示调用、或工具参数解析失败时，用户会得到普通聊天回复。
 - 没有点歌权限分级，任何能发消息的成员都能让 bot 点歌/切歌/停止；需要限制时应在 Discord 频道权限层做。
 - 频道列表来自 Discord REST，缓存 5 分钟；bot 没有「查看频道」权限时列表为空，只能用后台手填频道 ID 或默认频道。
-- 不做暂停/继续、进度跳转、音量调节、歌词和多 guild 同时播放。
+- 不做暂停/继续、进度跳转、音量调节与歌词；多服务器可以同时播放，但同一台服务器内只有一条语音连接与一条队列。
 - 随机只打乱当前与后续队列，不打断正在播放的曲目；列表循环用的历史只在本轮内存里，重启或 `stop` 后清空。
 - 插队只对 `play` / `playlist` 生效，`skip` 仍是立即切歌；多次插队按后进先出，最新一次排在队首；没有单独的优先级队列查看或调整 UI。
-- 随机/循环是单实例的全局设置，不按频道或用户区分；两个频道同时点歌会共用同一个播放队列。
+- 随机/循环按服务器各存一份（`music-settings.json` 的 `rooms`），不按频道或用户区分；同一台服务器里两个频道同时点歌会共用同一队列，跨服务器互不影响。
 - 扫码登录只做手机 QQ：微信扫码和 QQ 音乐 App 扫码（MQTT 长连接）没有实现；二维码 3 分钟有效，服务重启后未完成的扫码会话会丢，需要重新点一次。
-- 收藏歌单现在是 SQLite 表（§98），并发写由唯一索引与事务兜住；但音乐服务整体仍是单实例设计——语音连接、播放队列与随机/循环设置都只在进程内存里，没有多副本方案。QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
+- 收藏歌单现在是 SQLite 表（§98），并发写由唯一索引与事务兜住；但音乐服务仍是单进程、单副本设计——每服的语音连接、播放队列与随机/循环设置只在进程内（房间配置落盘），没有多副本方案。QQ 音乐是第三方接口，可能改协议、限流或下架曲目。
 - 随机意图兜底只认中文原话里的「随机」和「不要/不用/别/取消/关闭/关掉/停止 + 随机」这几种否定写法；用户用英文 `shuffle` 或更绕的说法时，仍要靠预设让模型自己把 `shuffle=true` 传对。兜底只在 `shuffle` 完全没给时生效，不会覆盖模型明确给出的 `false`。
 - 后台目前没有「查看歌单明细」与「删除歌单内单曲」的 UI；删除单曲的 HTTP 端点已经存在。
 - 同一 bot token 不能双开语音网关；DAVE 端到端加密仍依赖 `@snazzah/davey` 的 Linux 原生模块。
@@ -6680,7 +6681,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 ### 96.8 回滚
 
 - 镜像退回 `music-queue-1` 时，QQ 音乐搜索仍走旧 `client_search_cp`，会稳定 HTTP 500，点歌/歌单搜索失败；插队、随机/循环和其他音乐功能不变。再退回 `achievement-4` 时，`music` 工具没有 `priority` 参数，后台也没有插队勾选，点歌仍只能追加到队尾；其他成就、面板与音乐功能不变。再退回 `music-natural-6` 时，随机/循环、后台控件与扫码登录都在，但没有「用户说了随机、模型漏传 shuffle」的兜底，日志也不带 `shuffle`/`repeat`/`priority`/`query`/`playlist` 参数；随机歌单仍要靠模型自己把参数传对。再退回 `music-natural-5` 时，`music` 工具没有 `mode` 参数，后台也没有随机/循环控件；再退回 `music-natural-4` 时，网关没有把音乐端口传给自己的 `ChatService`，模型会按兜底话术说放不了歌；退回 `music-natural-3` 时点歌提示还在代码里，扫码登录可用；退回 `music-natural-2` 是自然语言点歌但没有扫码登录；退回 `voice-music-2` 则回到旧的硬命令点歌。没有数据库迁移需要回滚，收藏歌单与 `qq-music-cookie.json` 都可以留着。
-- 若只是不想用：清空 `DISCORD_VOICE_GUILD_ID` 或 `DISCORD_VOICE_CHANNEL_ID` 后重启，音乐服务不初始化，gateway 仍正常聊天；后台音乐页显示未启用。
+- 若只是不想用：后台逐台「停用这间」即可（配置留在文件里）；删掉 `/data/music-settings.json` 再重启会按 env 重新播种，两个 env 都空则不播种任何房间（见 §100.8）。清空 env 本身不再停用已启用的房间。
 
 
 ## 97. 成就、雪花与身份组商店（achievement-4，2026-11-25）
@@ -6810,7 +6811,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ## 99. 门牌索引与发布清单（文档梳理，不换门牌，2026-12-02）
 
-这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，`GATEWAY_BUILD` 保持 `music-store-1`。
+这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，`GATEWAY_BUILD` 保持 `music-store-1`（指 §99 落地的那次提交；其后 §100 换成 `music-rooms-1`）。
 
 ### 99.1 门牌是什么，什么时候换
 
@@ -6835,7 +6836,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 28 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 29 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6867,6 +6868,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §96 | `music-search-1` | 2026-12-01 | Discord 语音房点歌 |
 | §97 | `achievement-4` | 2026-11-25 | 成就、雪花与身份组商店 |
 | §98 | `music-store-1` | 2026-12-02 | 收藏歌单落库 |
+| §100 | `music-rooms-1` | 2026-12-02 | 语音房音乐改多服务器 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -6899,3 +6901,60 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 - 第 2 条绿 = `[gateway] ... build=` 这类日志行没被改坏；第 3 条 0 命中 = 发版没漏文档；第 4 条 = 新节头带门牌。
 - 纯文档提交不触发门牌，但收工检查照旧：`npm run typecheck && npm run test:all`（动了 `web/` 再加 `npm run typecheck:web`，推送前 `npm run privacy:scan`）。
+
+## 100. 多服务器语音房音乐（music-rooms-1，2026-12-02）
+
+### 100.1 需求与边界
+
+把「放音乐进语音频道」从单服扩到多服：后台「音乐」页左侧列出 bot 已加入的所有服务器，右侧是选中那间的面板；每台单独启用、单独选默认频道，各有一条语音连接、一份队列与自己的随机/循环设置，可同时在不同服务器里放歌。歌单、QQ 登录态与扫码仍全局共享。
+
+- 服务器来源是 bot 已加入的服务器（Discord `GET /users/@me/guilds`），不是后台手填 ID；bot 不在的服务器不能启用（文案「bot 不在这个服务器里，先把它邀请进去。」）。
+- `DISCORD_VOICE_GUILD_ID` / `DISCORD_VOICE_CHANNEL_ID` 从「唯一房间」降级成「首次启动的默认房间」：只给 env 那间播种一次，管理员停用后重启不会被加回来。
+- 仍只支持 Node 自托管；Workers 侧不变（空端口、`/api/music/*` 501）。
+- 不做：跨服务器统一队列、跨服同步播放/暂停、同一服务器里多频道并行播放。
+
+### 100.2 契约变化（`src/core/music/port.ts`）
+
+- `MusicStatus = { configured, rooms: MusicRoomStatus[], guilds: MusicGuildInfo[], playlists, cookieConfigured? }`；`MusicRoomStatus = { guildId, guildName, connected, channelId?, channelName?, defaultChannelId, current, queue, channels, shuffle, repeat }`；`MusicGuildInfo = { id, name }`。旧的顶层 `connected/channelId/current/queue/channels/shuffle/repeat` 已删，前端与测试都按新形状读。
+- `MusicPort` 新增 `enableGuild(guildId, channelId?)`、`disableGuild(guildId)`、`setGuildChannel(guildId, channelId)`；房间级方法全部 `guildId` 在前：`join(guildId, channelId?)`、`leave/skip/stop(guildId)`、`play(guildId, query, priority?)`、`playPlaylist(guildId, ref, priority?)`、`setMode(guildId, shuffle?, repeat?)`。歌单四方法与 `startQrLogin/pollQrLogin` 保持全局。
+- `enableGuild` 的 `channelId` 可省，允许「先启用、再选频道」：房间落盘 `channelId: ''`，`status()` 会带回这台服务器的 `channels` 供页面立刻画下拉。对已启用房间省略频道是幂等 ok；带频道则转 `setGuildChannel`。
+
+### 100.3 实现
+
+- `src/node/music/room.ts`（新）：`createMusicRoom(options)` 把旧 `service.ts` 的单服实现整体搬进来——语音连接、播放器、ffmpeg、队列/历史/随机/循环、`handleVoiceEvent`、`shutdown`。`requeueFinished` 也在这里，`service.ts` 再导出以免旧测试改 import。频道缓存 5 分钟，`FFMPEG_ARGS` 不变。
+- `src/node/music/service.ts`（重写）：房间表管理器，职责见 §96.3。启用/改频道先写盘成功再改内存，失败回滚并回 `ok:false`（「房间配置保存失败，这次启用没有生效。」/「默认频道保存失败，这次没有改动。」）。
+- `src/node/music/settings.ts`：`{ version: 2, seeded, rooms: Record<guildId, { shuffle, repeat, channelId }> }`；读旧扁平形状只当 `legacy` 播种值；`seeded` 防止 env 房间被反复播种。
+- `src/workers/gateway/channel-rest.ts`：`ChannelClient.listGuilds()` + `DiscordGuild`，走 `GET /users/@me/guilds?limit=200`。
+- `src/node/main.ts`：`createMusicService` 无条件创建，env 只作 `defaultGuildId/defaultChannelId`；启动日志改「已启用 N 个服务器：…」或「但还没有启用任何服务器：后台「音乐」页可以选择服务器与默认频道」。
+- 后台：`web/src/pages/MusicPage.tsx` 两栏（服务器列表 + 该房间面板），`web/src/api.ts` 客户端函数改 `guildId` 在前并新增三个服务器管理函数，`.music-board` 等样式在 `web/src/styles.css`。
+
+### 100.4 后台路由
+
+- 新增 `POST /api/music/guilds/enable { guildId, channelId? }`、`POST /api/music/guilds/disable { guildId }`、`POST /api/music/guilds/channel { guildId, channelId }`。
+- 房间操作全部要求 `guildId`：`join`（`channelId` 可省，省则进默认频道）、`leave`、`skip`、`stop`、`play`、`playlist`、`mode`。歌单与扫码端点不变。
+- body 里 `guildId` 缺失、空白或非字符串一律 400 `BAD_REQUEST`；`guilds/enable` 的 `channelId` 允许缺失或空串（都当未指定）。
+
+### 100.5 配置与数据
+
+- 环境变量：两个 Discord ID 现在都可空（不填就不播种任何房间），含义见 §96.5。
+- 房间配置在 `/data/music-settings.json`（v2），旧 v1 文件自动兼容；歌单在 SQLite（§98）；QQ Cookie 在 `/data/qq-music-cookie.json`。没有新迁移，总数仍 51。
+
+### 100.6 已知边界
+
+- 同一台服务器只能有一条语音连接与一条队列；原 §96.6 的「单实例」限制降级为「单服单实例」，跨服可以同时播放。
+- 语音连接、队列与播放历史仍只在进程内存里，重启清空；房间配置落盘。
+- 服务器列表与频道列表都缓存 5 分钟，只有后台「刷新状态」会强制拉频道。
+- 聊天链路不变：`music` 工具仍按 `ctx.guildId` 取当前这间的状态，点歌只作用于发消息的那台服务器。
+- 后台未做服务器搜索与分页；bot 加入超过 200 个服务器时列表被 Discord 接口上限截断。
+
+### 100.7 验证
+
+- 定向：`test/node.music-rooms.test.ts` 4 passed（env 播种、启停与重启持久化、频道校验与改默认频道、未启用统一文案与 shutdown）；`test/node.music.test.ts` 13；`test/node.music-playlists.test.ts` 11；`test/admin.music.test.ts`（新 status 形状、三个 guilds 端点、400 矩阵、501 列表）；`test/admin.crud.test.ts` 39（路由清单补 3 条）；`test/chat.service.test.ts` 与 `test/chat.context-tool.test.ts` 的相关用例全过。
+- 全量：主配置 112 files / 2024 passed；Node 配置 17 files / 192 passed + 2 skipped；`typecheck` 与 `typecheck:web` 通过；`privacy:scan` 扫描 359 文件 0 命中。
+- 构建：`npm run build:web` 通过（`dist/web/assets/index-BLYl-3pZ.js` 556.80 kB / gzip 152.62 kB、`index-DGvGmigt.css` 31.83 kB / gzip 5.44 kB）；门牌 `music-rooms-1`。
+
+### 100.8 回滚
+
+- 镜像退回 `music-store-1`：旧版只认 env 那一间，v2 的 `music-settings.json` 读不出 `{ shuffle, repeat }`，会回默认 `{ shuffle: false, repeat: 'off' }`；多服启用信息仍在文件里，不丢，再升回来即恢复。容器重启会断开所有语音连接。
+- 再往前退回 `bot-names-2` 或更早：设置文件也不读 v2，行为同 §96.8 的旧链。
+- 只想停用某间：后台「停用这间」；想全停又保留配置就逐台停用。删掉 `/data/music-settings.json` 后重启会按 env 重新播种（等于回到单服），两个 env 都空则没有任何房间。

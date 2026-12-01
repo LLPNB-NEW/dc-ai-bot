@@ -2222,9 +2222,68 @@ fieldset.fallbacks legend {
 }
 
 
-/* 语音房音乐：单列往下读，频道/点歌/歌单都是同一条管理流程 */
+/* 语音房音乐：单列往下读；中间那行是「服务器列表 + 选中那间的控制台」 */
 .page.music {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.music-board {
+  display: grid;
+  grid-template-columns: minmax(210px, 280px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .music-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.items.music-server-list {
+  gap: 6px;
+}
+
+.items.music-server-list > li {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+button.music-server {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  text-align: left;
+  background: var(--panel-2);
+}
+
+button.music-server:hover {
+  border-color: var(--accent);
+}
+
+button.music-server.is-active {
+  border-color: var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+button.music-server.is-active .music-server-name {
+  color: var(--accent);
+}
+
+.music-server-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.music-room h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 18px 0 8px;
 }
 
 .row.music-form {

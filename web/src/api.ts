@@ -4541,17 +4541,36 @@ export interface MusicPlaylist {
 
 export type MusicRepeatMode = 'off' | 'one' | 'all';
 
-export interface MusicStatus {
-  configured: boolean;
+/** bot 已加入的服务器：后台用它画左边那列可选服务器。 */
+export interface MusicGuildInfo {
+  id: string;
+  name: string;
+}
+
+/** 一台服务器的语音房：连接、队列、播放模式都是这间自己的。 */
+export interface MusicRoomStatus {
+  guildId: string;
+  /** bot 那边读到的服务器名；读不到时是空串。 */
+  guildName: string;
   connected: boolean;
+  /** 正在连的频道；没连时是这间的默认频道。 */
   channelId?: string;
   channelName?: string;
+  /** 这间的默认语音频道；空串 = 还没选。 */
+  defaultChannelId: string;
   current: MusicTrack | null;
   queue: MusicTrack[];
   channels: MusicChannel[];
-  playlists: MusicPlaylist[];
   shuffle: boolean;
   repeat: MusicRepeatMode;
+}
+
+export interface MusicStatus {
+  /** 是否至少启用了一个服务器（也就是音乐能力是否打开）。 */
+  configured: boolean;
+  rooms: MusicRoomStatus[];
+  guilds: MusicGuildInfo[];
+  playlists: MusicPlaylist[];
   /** 是否已有可用的 QQ 音乐 Cookie（环境变量或扫码登录保存的）。 */
   cookieConfigured: boolean;
 }
@@ -4596,9 +4615,17 @@ function toMusicPlaylist(raw: unknown): MusicPlaylist | null {
   };
 }
 
-/** GET /api/music/status；坏条目丢掉，不让一个空 mid 把整页打不开。 */
-export async function fetchMusicStatus(): Promise<MusicStatus> {
-  const source = toRecord(await request<unknown>('GET', '/api/music/status'));
+function toMusicGuild(raw: unknown): MusicGuildInfo | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  const name = toNonEmptyString(source.name);
+  return id === null || name === null ? null : { id, name };
+}
+
+function toMusicRoomStatus(raw: unknown): MusicRoomStatus | null {
+  const source = toRecord(raw);
+  const guildId = toNonEmptyString(source.guildId);
+  if (guildId === null) return null;
   const tracks: MusicTrack[] = [];
   if (Array.isArray(source.queue)) {
     for (const entry of source.queue) {
@@ -4613,6 +4640,41 @@ export async function fetchMusicStatus(): Promise<MusicStatus> {
       if (channel !== null) channels.push(channel);
     }
   }
+  const room: MusicRoomStatus = {
+    guildId,
+    guildName: typeof source.guildName === 'string' ? source.guildName : '',
+    connected: source.connected === true,
+    defaultChannelId: typeof source.defaultChannelId === 'string' ? source.defaultChannelId : '',
+    current: toMusicTrack(source.current),
+    queue: tracks,
+    channels,
+    shuffle: source.shuffle === true,
+    repeat: toMusicRepeatMode(source.repeat),
+  };
+  const channelId = toNonEmptyString(source.channelId);
+  const channelName = toNonEmptyString(source.channelName);
+  if (channelId !== null) room.channelId = channelId;
+  if (channelName !== null) room.channelName = channelName;
+  return room;
+}
+
+/** GET /api/music/status；坏条目丢掉，不让一个空 mid 把整页打不开。 */
+export async function fetchMusicStatus(): Promise<MusicStatus> {
+  const source = toRecord(await request<unknown>('GET', '/api/music/status'));
+  const rooms: MusicRoomStatus[] = [];
+  if (Array.isArray(source.rooms)) {
+    for (const entry of source.rooms) {
+      const room = toMusicRoomStatus(entry);
+      if (room !== null) rooms.push(room);
+    }
+  }
+  const guilds: MusicGuildInfo[] = [];
+  if (Array.isArray(source.guilds)) {
+    for (const entry of source.guilds) {
+      const guild = toMusicGuild(entry);
+      if (guild !== null) guilds.push(guild);
+    }
+  }
   const playlists: MusicPlaylist[] = [];
   if (Array.isArray(source.playlists)) {
     for (const entry of source.playlists) {
@@ -4620,22 +4682,13 @@ export async function fetchMusicStatus(): Promise<MusicStatus> {
       if (playlist !== null) playlists.push(playlist);
     }
   }
-  const status: MusicStatus = {
+  return {
     configured: source.configured === true,
-    connected: source.connected === true,
-    current: toMusicTrack(source.current),
-    queue: tracks,
-    channels,
+    rooms,
+    guilds,
     playlists,
-    shuffle: source.shuffle === true,
-    repeat: toMusicRepeatMode(source.repeat),
     cookieConfigured: source.cookieConfigured === true,
   };
-  const channelId = toNonEmptyString(source.channelId);
-  const channelName = toNonEmptyString(source.channelName);
-  if (channelId !== null) status.channelId = channelId;
-  if (channelName !== null) status.channelName = channelName;
-  return status;
 }
 
 async function musicOutcome(path: string, body?: unknown): Promise<MusicOutcome> {
@@ -4643,32 +4696,50 @@ async function musicOutcome(path: string, body?: unknown): Promise<MusicOutcome>
   return { ok: source.ok === true, message: typeof source.message === 'string' ? source.message : '' };
 }
 
-export function musicJoin(channelId?: string): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/join', channelId === undefined ? {} : { channelId });
+/** 启用一台服务器；channelId 可省，启用后再选默认频道。 */
+export function musicEnableGuild(guildId: string, channelId?: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/guilds/enable', channelId === undefined ? { guildId } : { guildId, channelId });
 }
 
-export function musicLeave(): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/leave');
+export function musicDisableGuild(guildId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/guilds/disable', { guildId });
 }
 
-export function musicSkip(): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/skip');
+/** 只改这间的默认频道；正在连的频道不动。 */
+export function musicSetGuildChannel(guildId: string, channelId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/guilds/channel', { guildId, channelId });
 }
 
-export function musicStop(): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/stop');
+/** 不带频道 = 进这间的默认频道。 */
+export function musicJoin(guildId: string, channelId?: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/join', channelId === undefined ? { guildId } : { guildId, channelId });
 }
 
-export function musicPlay(query: string, priority = false): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/play', priority ? { query, priority: true } : { query });
+export function musicLeave(guildId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/leave', { guildId });
 }
 
-export function musicPlayPlaylist(ref: string, priority = false): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/playlist', priority ? { ref, priority: true } : { ref });
+export function musicSkip(guildId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/skip', { guildId });
 }
 
-export function musicSetMode(mode: { shuffle?: boolean; repeat?: MusicRepeatMode }): Promise<MusicOutcome> {
-  return musicOutcome('/api/music/mode', mode);
+export function musicStop(guildId: string): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/stop', { guildId });
+}
+
+export function musicPlay(guildId: string, query: string, priority = false): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/play', priority ? { guildId, query, priority: true } : { guildId, query });
+}
+
+export function musicPlayPlaylist(guildId: string, ref: string, priority = false): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/playlist', priority ? { guildId, ref, priority: true } : { guildId, ref });
+}
+
+export function musicSetMode(
+  guildId: string,
+  mode: { shuffle?: boolean; repeat?: MusicRepeatMode },
+): Promise<MusicOutcome> {
+  return musicOutcome('/api/music/mode', { guildId, ...mode });
 }
 
 export function createMusicPlaylist(name: string, source: string): Promise<MusicOutcome> {
