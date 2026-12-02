@@ -7,6 +7,7 @@ import {
   REACTION_MODEL_DEFAULTS,
   REACTION_TEMPLATE_MAX_CHARS,
   REACTION_TEMPLATE_VARS,
+  STICKER_IMPORT_BATCH,
   deleteBodyEmojiGuide,
   deleteEmojiAlias,
   deleteReactionGuide,
@@ -27,8 +28,10 @@ import {
   fetchReactionModel,
   fetchReactionTemplates,
   fetchStickers,
+  importStickers,
   listTemplateVars,
   normalizeScopeId,
+  parseStickerUrlText,
   renameSticker,
   saveBodyEmojiGuide,
   saveEmojiAlias,
@@ -102,6 +105,14 @@ function describeStickerError(error: unknown): string {
   return '表情库失败：' + describeError(error);
 }
 
+// 批量导入的 501 与列表不同：整组路由在 Workers 上根本没装配，文案要说清是「这个运行时不能导入」。
+function describeStickerImportError(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'STICKERS_UNAVAILABLE') {
+    return '当前运行时不能导入表情（需要 Node 运行时）。';
+  }
+  return describeStickerError(error);
+}
+
 // 门牌 reaction-guide-1 / reaction-template-1：一层的 key 就是 scope + scopeId（global 的 scopeId 固定空串）。
 function scopeKey(scope: Scope, scopeId: string): string {
   return scope + ':' + normalizeScopeId(scope, scopeId);
@@ -168,6 +179,23 @@ function formatStickerBytes(bytes: number): string {
   return (bytes / 1024).toFixed(1) + ' KB';
 }
 
+// 摘要口径固定：先报成功 / 跳过，库满时补一句；跳过的原因先去重，最多列 5 条、每条截到 120 字。
+function buildStickerImportSummary(imported: number, skipped: number, reasons: string[], full: boolean): string {
+  const unique: string[] = [];
+  for (const reason of reasons) {
+    const text = reason.trim();
+    if (text === '' || unique.includes(text)) continue;
+    unique.push(text);
+  }
+  const parts = ['成功 ' + String(imported) + ' 张，跳过 ' + String(skipped) + ' 张'];
+  if (full) parts.push('库里满了（上限 1000 张），剩下的没导');
+  if (unique.length > 0) {
+    const shown = unique.slice(0, 5).map((text) => (text.length > 120 ? text.slice(0, 120) + '…' : text));
+    parts.push('跳过的原因：' + shown.join('；'));
+  }
+  return parts.join('。') + '。';
+}
+
 // 每行一份草稿：改哪个字只动哪一行，不把整份列表拷进受控值。
 interface StickerDraft {
   name: string;
@@ -223,6 +251,11 @@ export default function ReactionPage() {
   const [stickerBusy, setStickerBusy] = useState<{ id: string; action: 'save' | 'delete' } | null>(null);
   const [stickerMessage, setStickerMessage] = useState('');
   const [stickerError, setStickerError] = useState('');
+  const [stickerImportText, setStickerImportText] = useState('');
+  const [stickerImporting, setStickerImporting] = useState(false);
+  const [stickerImportProgress, setStickerImportProgress] = useState('');
+  const [stickerImportSummary, setStickerImportSummary] = useState('');
+  const [stickerImportError, setStickerImportError] = useState('');
 
   useEffect(() => {
     void load();
@@ -447,6 +480,62 @@ export default function ReactionPage() {
     } finally {
       setStickerBusy(null);
     }
+  }
+
+  function clearStickerImport(): void {
+    setStickerImportText('');
+    setStickerImportProgress('');
+    setStickerImportSummary('');
+    setStickerImportError('');
+  }
+
+  // 批量导入：前端自己按 STICKER_IMPORT_BATCH 分批，服务端一次只收 20 条、超出的直接丢。
+  async function importStickerLinks(): Promise<void> {
+    if (stickerImporting) return;
+    const target = guildId.trim();
+    if (target === '') return;
+    setStickerImportProgress('');
+    setStickerImportSummary('');
+    setStickerImportError('');
+    const urls = parseStickerUrlText(stickerImportText);
+    if (urls.length === 0) {
+      setStickerImportError('没识别到图片链接');
+      return;
+    }
+    setStickerImporting(true);
+    let sent = 0;
+    let imported = 0;
+    let skipped = 0;
+    const reasons: string[] = [];
+    let full = false;
+    setStickerImportProgress('导入中：0 / ' + String(urls.length));
+    try {
+      for (let start = 0; start < urls.length; start += STICKER_IMPORT_BATCH) {
+        const batch = urls.slice(start, start + STICKER_IMPORT_BATCH);
+        const result = await importStickers(target, batch);
+        imported += result.imported.length;
+        skipped += result.skipped.length;
+        for (const item of result.skipped) reasons.push(item.reason);
+        sent += batch.length;
+        setStickerImportProgress('导入中：' + String(sent) + ' / ' + String(urls.length));
+        // 库满后服务端已经不再往下试，继续发只会白跑请求。
+        if (result.full) {
+          full = true;
+          break;
+        }
+      }
+    } catch (err) {
+      // 失败即停：剩下的批次不再发，已成功的那部分照实进摘要。
+      setStickerImportError(describeStickerImportError(err));
+    } finally {
+      setStickerImporting(false);
+      setStickerImportProgress('');
+      if (imported > 0 || skipped > 0 || full) {
+        setStickerImportSummary(buildStickerImportSummary(imported, skipped, reasons, full));
+      }
+    }
+    // 只有真的进了库才刷新列表：501 之类的失败不必再把列表打一次。
+    if (imported > 0) await loadStickers(target);
   }
 
   function currentGuideTarget(): { scope: Scope; scopeId: string } {
@@ -1171,6 +1260,34 @@ export default function ReactionPage() {
           机器人自己抓到的表情图（附件 / 贴图 / 表情 / 链接），按上面「认表情」里填的服务器 ID
           列出；名字和备注逐条改完点「保存」，图片本身不在这里换。
         </p>
+        <div className="card">
+          <h3>批量导入</h3>
+          <label className="field">
+            <span>图片链接</span>
+            <textarea
+              rows={6}
+              value={stickerImportText}
+              placeholder="一行一个图片链接，一次最多 20 条，前端会自动分批"
+              onChange={(event) => setStickerImportText(event.target.value)}
+            />
+          </label>
+          {stickerImportProgress === '' ? null : <p className="hint">{stickerImportProgress}</p>}
+          {stickerImportSummary === '' ? null : <p className="ok">{stickerImportSummary}</p>}
+          {stickerImportError === '' ? null : <p className="error">{stickerImportError}</p>}
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={stickerImporting || guildId.trim() === ''}
+              onClick={() => void importStickerLinks()}
+            >
+              {stickerImporting ? '导入中…' : '批量导入'}
+            </button>
+            <button type="button" className="ghost" disabled={stickerImporting} onClick={clearStickerImport}>
+              清空
+            </button>
+          </div>
+        </div>
         {stickerMessage === '' ? null : <p className="ok">{stickerMessage}</p>}
         {stickerError === '' ? null : <p className="error">{stickerError}</p>}
         {stickerItems.length === 0 ? (

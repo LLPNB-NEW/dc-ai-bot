@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 38 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 39 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6880,6 +6880,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §104 | `role-claims-5` | 2026-12-02 | 点击常驻消息不再改写它 |
 | §105 | `sticker-library-1` | 2026-12-03 | 表情库：抓图与贴图 |
 | §106 | `music-health-1` | 2026-12-03 | 语音房掉线自愈 |
+| §107 | `sticker-library-2` | 2026-12-03 | 表情库批量导入 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7200,7 +7201,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 退回 `role-claims-4`：成员点一次领取就会把频道里那条公共消息替换成自己的结果，其他成员看到的是最后点击者的视图；能回退，但这个副作用会回来。
 - 退回 `role-claims-1`：后台每条配置的发布按钮按旧语义再发一条清单消息；单条消息不会被自动删。
 
-## 105. 表情库：抓图与贴图（sticker-library-1，2026-12-03）
+## 105. 表情库：抓图与贴图（sticker-library-1，2026-12-03；批量导入在 `sticker-library-2` 补上，见 §107）
 
 聊天里回复一张图、贴图、自定义表情或图片链接，对机器人说「抓表情」就把它收进这个服务器自己的表情库；之后说「贴 xxx」就把库里那张当附件发出来。这一节记这一版的边界、数据、契约与验证。
 
@@ -7221,7 +7222,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ### 105.3 契约（`src/core/stickers/types.ts`）
 
-- 常量：`STICKER_NAME_MAX = 40`、`STICKER_DESCRIPTION_MAX = 100`、`STICKER_MAX_BYTES = 512 * 1024`、`STICKER_LIBRARY_MAX = 300`、`STICKER_NAMING_BATCH = 6`；`STICKER_MEDIA_TYPES` 收 png / jpeg / webp / gif / apng。
+- 常量：`STICKER_NAME_MAX = 40`、`STICKER_DESCRIPTION_MAX = 100`、`STICKER_MAX_BYTES = 512 * 1024`、`STICKER_LIBRARY_MAX = 1000`（`sticker-library-2` 起从 300 提到 1000）、`STICKER_NAMING_BATCH = 6`、`STICKER_IMPORT_MAX = 20`；`STICKER_MEDIA_TYPES` 收 png / jpeg / webp / gif / apng。
 - `StickerEntry { id, guildId, name, description, sourceKind, sourceUrl, mediaType, bytes, sha256, createdBy, createdAt, sentCount }`；`StickerInput { name, description }`；`StickerCandidate`；`StickerActionKind = grab | send | list`；`StickerAction { action, query? }`；`StickerImage { data, mime, prompt }`；`StickerOutcome { ok, message, image? }`；`StickerSource { userId, userName, channelId, replyMessageId, messageId }`。
 - 端口：`StickerPort { available(guildId), describe(guildId), execute(guildId, action, source) }`；`StickerAdminPort { list, rename, remove, read }`。
 - 工具名 `stickers`，参数只有 `action`（enum grab / send / list，必填）与 `query`；描述是 `机器人自己的表情库。` + 空行 + `当前状态：` + `describe(...)`。只在上下文工具模式（`mode=context`）且 `available(guildId)` 为真时下发，普通模式一个字节不变。
@@ -7235,7 +7236,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ### 105.5 规则
 
-- 抓取过程里单张失败不整次失败：逐条记账后汇总成一句「这次没有抓到新的图：…」；库满（300 张）时整次拒绝并提示先删几张。
+- 抓取过程里单张失败不整次失败：逐条记账后汇总成一句「这次没有抓到新的图：…」；库满（`sticker-library-2` 起 1000 张，见 §107）时整次拒绝并提示先删几张。
 - 下载只放行公网 `http(s)`；内网与本机地址一律按「下载不了或不是图片」跳过，绝不发起请求（抓图入口是用户贴的任意链接，这是 SSRF 的唯一防线）。
 - 重名补 ` 2`；空名字从来源名兜底；名字与备注分别裁到 40 / 100。
 - 贴图会 `sent_count + 1`；后台改名不影响已经发出去的消息。
@@ -7247,6 +7248,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - `GET /api/stickers/:id/file?guildId=` → 原图字节，`Content-Type` 取 `mediaType`、`Cache-Control: private, max-age=300`；找不到 404 `{error: STICKER_NOT_FOUND}`。
 - `PATCH /api/stickers/:id`，body `{guildId, name, description}` → `{ok, sticker}`；名字空或找不到回 400 `BAD_REQUEST`，其余 500 `STICKERS_FAILED`（`message` 带原始原因）。
 - `DELETE /api/stickers/:id?guildId=` → `{ok: true}`。
+- 批量导入 `POST /api/stickers/import` 见 §107。
 - 宿主没注入 `stickers` 时整组 501 `{error: STICKERS_UNAVAILABLE}`。
 - 后台「表情」页新增「表情库」分区：缩略图走 `/file`、名字与备注行内编辑、保存与删除前确认、显示 KB / 抓取时间 / 被贴次数；501 翻成「服务端没有表情库能力（需要 Node 运行时）」，只写在分区内，不影响页面其它部分。
 
@@ -7301,3 +7303,52 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 - 退回 `sticker-library-1`：无迁移、无数据库改动、无后台与前端改动；旧版只是不再自愈，掉线仍会静默停住。
 - 只调门限不需要换门牌：改 `src/node/music/health.ts` 的 `VOICE_HEALTH` 即可，`test/music.health.test.ts` 随常量走。
+
+## 107. 批量导入表情（sticker-library-2，2026-12-03）
+
+`0056` 那版只能一条消息抓一次、最多 6 张候选；手上有一批 CDN 链接时要发几十条消息。这一版在后台「表情」页加了一个批量导入入口：粘一批链接，一次入库。抓取、贴图与存储口径都不变。
+
+### 107.1 需求与边界
+
+- 入口只在后台（`POST /api/stickers/import`），聊天工具不变：`grab` 仍只处理「被回复那条」或触发消息里的候选，没有新增插话风险。
+- 一次最多 20 条（`STICKER_IMPORT_MAX`）：前端自己按这个值分批，服务端对超出部分直接丢弃，只报这一批里处理过的结果。
+- 单服上限从 300 提到 1000（`STICKER_LIBRARY_MAX`）：按「一次批量上百条」留余量。平均 100KB 一张时整库约 100MB，宿主 `/` 有 82G 可用，仍有余量。
+- 命名沿用识图那条链路（一批最多 6 张）；模型没配或失败就回落链接里的文件名——URL 路径最后一段，`decodeURIComponent` 失败就原样用。
+- 下载仍走抓取那套：只放行公网 `http(s)`，单图 ≤ 512KB，`content-type` 不是图片时按扩展名兜底；单条失败逐条记账，不整次失败。
+
+### 107.2 契约
+
+- `POST /api/stickers/import`，body `{ guildId: string, urls: string[] }`（也可以只给 `text`，路由用 `extractImageLinks` 抽链接）→ `{ ok: true, imported: Array<{ id, name }>, skipped: Array<{ url, reason }>, full: boolean, remaining: number, total: number }`。
+- `skipped` 的原因只有四句：`下载不了或不是图片`、`「名字」已经在库里`、`这一批里重复的图`、`入库失败`（库满时另记 `库里满了`）。`full` 为真表示库满提前收尾，`remaining` 是没试的条数，`total` 是导入后该服总数。
+- 未装配（Workers 侧）501 `{error: STICKERS_UNAVAILABLE}`；`guildId` 空 400 `BAD_REQUEST`；其它 500 `STICKERS_FAILED`。
+- `StickerAdminPort` 加 `importUrls(guildId, urls, createdBy)`；`createdBy` 由路由固定写 `后台导入`。
+
+### 107.3 实现
+
+- `src/core/stickers/types.ts`：`STICKER_LIBRARY_MAX = 1000`、`STICKER_IMPORT_MAX = 20`、`StickerImportResult`、端口方法。
+- `src/node/stickers/service.ts` 的 `importUrls`：URL 去重 → 按上限截断 → 算剩余名额（`STICKER_LIBRARY_MAX - count`，为 0 直接 `full`）→ 逐条 `download` → 库里按 sha256 判重 → 批内自己维护 `acceptedDigests` 判重（这一批还没 insert，`findByDigest` 看不到）→ 按 6 张一批命名 → 入库 → 汇总；结束时打 `[stickers] 批量导入完成 guild=… imported=… skipped=… full=…`。
+- `src/workers/http/sticker-routes.ts`：`readUrls(body)`（`urls` 数组优先，否则读 `text` 交给 `extractImageLinks`）+ `POST /api/stickers/import`，注册在 `GET /api/stickers/:id/file` 之前——否则 `import` 会被当成 id。
+- 后台（`web/src/pages/ReactionPage.tsx`）：「表情库」分区里的批量导入卡片——textarea、导入 / 清空按钮、`导入中：sent / N` 进度、摘要「成功 N 张，跳过 M 张」、库满追加「库里满了（上限 1000 张）剩下的没导」、跳过原因去重后最多列 5 条（每条超 120 字截断）；导入成功才刷新列表，501 只在该卡片内报错。
+
+### 107.4 规则
+
+- 同一批里两条链接指向同一张图，第二条记 `这一批里重复的图`：唯一索引只能挡住第二次 `insert`，挡住时只能报「入库失败」，所以判重必须在插入前自己做。
+- 库满不报错也不中止在途：已下载的照样入库，剩余的直接记 `库里满了` 并置 `full`。
+- 一批失败不回溯：某一批抛错后前端不再发后续批次，已入库的照实计入摘要；重跑同一批靠 sha256 去重，不会重复入库。
+- 名称冲突仍补 ` 2`；改名与删除仍走单条 `PATCH` / `DELETE`。
+
+### 107.5 后台与路由
+
+- 路由只多 `POST /api/stickers/import` 一条，其余四条不变（§105.6）。
+- 后台入口见 107.3；页面不新增 CSS、不加依赖。
+
+### 107.6 验证
+
+- 定向：`test/node.stickers.test.ts` 8 passed（+3：批量入库且名字按文件名兜底、同批重复与超上限只试 20 条、空 `guildId` 报错）；`test/admin.crud.test.ts` 39 passed（路由清单加 `POST /api/stickers/import`）；`test/gateway.node.test.ts` 7 passed（门牌 `sticker-library-2`）。
+- 全量：主配置 114 files / 2059 passed；Node 配置 19 files / 222 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-e2CfgTAq.js` 580.94 kB（gzip 157.76）与 `index-DGvGmigt.css` 31.83 kB；`npm run privacy:scan` 扫描 378 个文件 0 命中。
+- 部署后：`applied=0 skipped=56`、`build=sticker-library-2`；后台粘一批链接能导入，重复链接回「已经在库里」。
+
+### 107.7 回滚
+
+- 退回 `music-health-1`：无迁移、无表改动；后台批量导入卡片会 404（旧版没有这条路由），单条抓取、贴图与掉线自愈照旧。
+- 只调上限不用换门牌：改 `STICKER_LIBRARY_MAX` / `STICKER_IMPORT_MAX` 即可，测试随常量走。

@@ -1338,8 +1338,9 @@ describe('admin route table', () => {
       'DELETE /api/achievements/users/:userId/roles/:roleId',
       'POST /api/achievements/roles/:grantId/retry',
       'POST /api/achievements/progress',
-      // §105 表情库：列表、原图、改名、删除
+      // §105 表情库：列表、批量导入、原图、改名、删除
       'GET /api/stickers',
+      'POST /api/stickers/import',
       'GET /api/stickers/:id/file',
       'PATCH /api/stickers/:id',
       'DELETE /api/stickers/:id',

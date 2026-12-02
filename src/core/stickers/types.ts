@@ -21,11 +21,17 @@ export const STICKER_DESCRIPTION_MAX = 100;
 /** 单张原图上限：库里是 base64，超过这个尺寸的行会顶到 D1 的单行上限 */
 export const STICKER_MAX_BYTES = 512 * 1024;
 
-/** 单个服务器最多存多少张：抓取是随手操作，不设上限迟早把库撑爆 */
-export const STICKER_LIBRARY_MAX = 300;
+/**
+ * 单个服务器最多存多少张：抓取是随手操作，不设上限迟早把库撑爆。
+ * 1000 是按「一次批量导入上百条」留的余量；图片在库里是 base64，平均 100KB 时整库约 100MB。
+ */
+export const STICKER_LIBRARY_MAX = 1000;
 
 /** 认图命名最多一次看几张：与表情认图同一口径（多了会对错号） */
 export const STICKER_NAMING_BATCH = 6;
+
+/** 批量导入一次最多收多少条链接：后台按这个数字分组循环，服务端按同一数字截断 */
+export const STICKER_IMPORT_MAX = 20;
 
 /** 允许入库的媒体类型：动图只认 gif/apng，lottie 贴图不是图片，抓不了 */
 export const STICKER_MEDIA_TYPES: readonly string[] = [
@@ -111,10 +117,24 @@ export interface StickerPort {
   execute(guildId: string, action: StickerAction, source: StickerSource): Promise<StickerOutcome>;
 }
 
-/** 后台管理端口：列表、改名、删除、取原图 */
+/** 批量导入一次的结果：导进去的、被跳过的、库满没试的都分开报 */
+export interface StickerImportResult {
+  imported: Array<{ id: string; name: string }>;
+  skipped: Array<{ url: string; reason: string }>;
+  /** 库里满了（到 STICKER_LIBRARY_MAX），后面的链接没再试 */
+  full: boolean;
+  /** 因为库满而没尝试的链接条数 */
+  remaining: number;
+  /** 导入后这个服务器的总数 */
+  total: number;
+}
+
+/** 后台管理端口：列表、改名、删除、取原图、批量导入 */
 export interface StickerAdminPort {
   list(guildId: string): Promise<StickerEntry[]>;
   rename(guildId: string, id: string, input: StickerInput): Promise<StickerEntry>;
   remove(guildId: string, id: string): Promise<void>;
   read(guildId: string, id: string): Promise<{ entry: StickerEntry; data: Uint8Array } | null>;
+  /** 粘贴一批图片链接直接入库；按 STICKER_IMPORT_MAX 截断，命名同抓取（识图，失败回落文件名） */
+  importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
 }

@@ -1042,6 +1042,68 @@ export function stickerFileUrl(guildId: string, id: string): string {
   return '/api/stickers/' + encodeURIComponent(id) + '/file?guildId=' + encodeURIComponent(guildId);
 }
 
+/** 一次 POST /api/stickers/import 最多收多少条；服务端会把超出的直接丢掉，所以调用方必须自己按这个分批。 */
+export const STICKER_IMPORT_BATCH = 20;
+
+/** POST /api/stickers/import 的 200：导入成功的、被跳过的、因库满没试的分开报。 */
+export interface StickerImportResult {
+  ok: true;
+  imported: Array<{ id: string; name: string }>;
+  skipped: Array<{ url: string; reason: string }>;
+  full: boolean;
+  remaining: number;
+  total: number;
+}
+
+/**
+ * 粘贴文本 → 图片链接：按空白 / 逗号切开，只留 http(s) 开头，去掉尾部标点，去重后保持原顺序。
+ * 成段粘贴时链接末尾常粘着中文标点或括号，不去掉会整条下载失败。
+ */
+export function parseStickerUrlText(text: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const piece of text.split(/[\s,，]+/)) {
+    const url = piece.replace(/[)\]}>"'.,;:!?，。；：！？、…]+$/u, '');
+    if (!/^https?:\/\//i.test(url)) continue;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
+/** POST /api/stickers/import：一次最多 STICKER_IMPORT_BATCH 条，调用方自己分批；回包缺数组时抛错。 */
+export async function importStickers(guildId: string, urls: string[]): Promise<StickerImportResult> {
+  const result = await request<unknown>('POST', '/api/stickers/import', { guildId: guildId.trim(), urls });
+  const source = toRecord(result);
+  if (!Array.isArray(source.imported) || !Array.isArray(source.skipped)) {
+    throw new Error('导入表情失败：服务器返回的数据不完整');
+  }
+  const imported: Array<{ id: string; name: string }> = [];
+  for (const entry of source.imported) {
+    const record = toRecord(entry);
+    const id = toNonEmptyString(record.id);
+    // 没有 id 的行既刷新不了也定位不到，按其余列表函数的口径丢掉。
+    if (id === null) continue;
+    imported.push({ id, name: toNonEmptyString(record.name) ?? '' });
+  }
+  const skipped: Array<{ url: string; reason: string }> = [];
+  for (const entry of source.skipped) {
+    const record = toRecord(entry);
+    const url = toNonEmptyString(record.url);
+    if (url === null) continue;
+    skipped.push({ url, reason: toNonEmptyString(record.reason) ?? '' });
+  }
+  return {
+    ok: true,
+    imported,
+    skipped,
+    full: source.full === true,
+    remaining: toCount(source.remaining),
+    total: toCount(source.total),
+  };
+}
+
 // §25.2/§25.3 后台手动改摘要：字段与后端 ConversationSummary 逐字对齐（web 侧本地定义，不跨 web 根 import）。
 export interface ConversationSummary {
   guildId: string;

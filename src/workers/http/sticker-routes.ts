@@ -4,6 +4,7 @@
  */
 import type { Context, Hono } from 'hono';
 
+import { extractImageLinks } from '../../core/stickers/sticker';
 import type { StickerAdminPort } from '../../core/stickers/types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -22,6 +23,14 @@ async function readBody(c: Context): Promise<Record<string, unknown> | null> {
 function readText(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/** urls 数组与整段粘贴文本两种都收：后台发数组，脚本直接糊一坨文本也行 */
+function readUrls(body: Record<string, unknown>): string[] {
+  const raw = body['urls'];
+  if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === 'string');
+  const text = readText(body, 'text');
+  return text === '' ? [] : extractImageLinks(text);
 }
 
 function readGuildId(c: Context, body?: Record<string, unknown> | null): string {
@@ -52,6 +61,21 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     try {
       const list = await stickers.list(guildId);
       return c.json({ ok: true, stickers: list });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 批量导入：后台粘一批链接，一次最多 STICKER_IMPORT_MAX 条，前端自己分组循环
+  app.post('/api/stickers/import', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    const urls = body === null ? [] : readUrls(body);
+    if (guildId === '' || urls.length === 0) return badRequest(c);
+    try {
+      const result = await stickers.importUrls(guildId, urls, '后台导入');
+      return c.json({ ok: true, ...result });
     } catch (error) {
       return failure(c, error);
     }

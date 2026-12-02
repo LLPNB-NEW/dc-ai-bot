@@ -221,6 +221,62 @@ describe('§105 表情库：抓取与贴图', () => {
   });
 });
 
+describe('§105 表情库：批量导入', () => {
+  it('一批链接直接入库：名字按文件名兜底，重复与取不到的分别报原因', async () => {
+    const stickers = await makeService();
+    const result = await stickers.importUrls(
+      GUILD,
+      [
+        'https://cdn.discordapp.com/attachments/1/2/cat.png',
+        'https://media.discordapp.net/stickers/9001.gif',
+        'http://127.0.0.1/secret.png',
+      ],
+      '后台导入',
+    );
+    expect(result.imported.map((item) => item.name)).toEqual(['cat', '9001']);
+    expect(result.skipped).toHaveLength(1);
+    expect(result.skipped[0].reason).toBe('下载不了或不是图片');
+    expect(result).toMatchObject({ full: false, remaining: 0, total: 2 });
+
+    const list = await stickers.list(GUILD);
+    expect(list.map((entry) => entry.sourceKind)).toEqual(['link', 'link']);
+    // 列表顺序由 store 决定，按名字找而不是按下标配对
+    const cat = list.find((entry) => entry.name === 'cat');
+    expect(cat).toMatchObject({ createdBy: '后台导入', mediaType: 'image/png', bytes: PNG.length });
+    expect(list.find((entry) => entry.name === '9001')).toMatchObject({ mediaType: 'image/gif' });
+
+    // 再导同一批：按哈希去重，一张都不进库
+    const again = await stickers.importUrls(
+      GUILD,
+      ['https://cdn.discordapp.com/attachments/1/2/cat.png', 'https://media.discordapp.net/stickers/9001.gif'],
+      '后台导入',
+    );
+    expect(again.imported).toHaveLength(0);
+    expect(again.skipped.map((item) => item.reason)).toEqual(['「cat」已经在库里', '「9001」已经在库里']);
+  });
+
+  it('同一批里重复的链接只算一次，超过一次上限的部分直接不试', async () => {
+    const stickers = await makeService();
+    const urls = ['https://cdn.discordapp.com/attachments/1/2/cat.png'];
+    urls.push(urls[0]);
+    for (let index = 0; index < 25; index += 1) {
+      urls.push('https://cdn.discordapp.com/attachments/1/2/x' + String(index) + '.png');
+    }
+    const result = await stickers.importUrls(GUILD, urls, '后台导入');
+    // 一次最多收 20 条：第一条入库，其余 19 条按同一张图去重
+    expect(result.imported).toHaveLength(1);
+    expect(result.skipped).toHaveLength(19);
+    expect(result.skipped[0].reason).toBe('这一批里重复的图');
+  });
+
+  it('没有服务器 ID 直接报错，由路由翻成 400', async () => {
+    const stickers = await makeService();
+    await expect(
+      stickers.importUrls('', ['https://cdn.discordapp.com/attachments/1/2/cat.png'], '后台导入'),
+    ).rejects.toThrow('服务器 ID 不能为空。');
+  });
+});
+
 describe('§105 表情库：后台管理', () => {
   it('改名去空白并按上限裁、空名字报错、删除幂等报错', async () => {
     const stickers = await makeService();

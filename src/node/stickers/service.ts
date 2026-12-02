@@ -24,8 +24,10 @@ import {
   isStickerMediaType,
   mediaTypeForUrl,
   normalizeStickerInput,
+  urlPath,
 } from '../../core/stickers/sticker';
 import {
+  STICKER_IMPORT_MAX,
   STICKER_LIBRARY_MAX,
   STICKER_MAX_BYTES,
   STICKER_NAMING_BATCH,
@@ -35,6 +37,7 @@ import type {
   StickerAction,
   StickerCandidate,
   StickerEntry,
+  StickerImportResult,
   StickerInput,
   StickerOutcome,
   StickerPort,
@@ -97,6 +100,17 @@ function base64Of(bytes: Uint8Array): string {
 
 function bytesOfBase64(value: string): Uint8Array {
   return new Uint8Array(Buffer.from(value, 'base64'));
+}
+
+/** 链接的文件名当兜底名字：识图模型没配时，至少让这些图互相分得开 */
+function linkLabel(url: string): string {
+  const path = urlPath(url);
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
 }
 
 /** HTTP 状态码写在错误里：调用方要靠它区分「消息没了（404）」与「其它失败」 */
@@ -392,6 +406,100 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     return { ok: true, message };
   }
 
+  /**
+   * 批量导入：后台粘一批链接，按 STICKER_IMPORT_MAX 截断后一张张下载入库。
+   * 命名照旧走识图，但按 STICKER_NAMING_BATCH 分批问——上百张塞进一次请求会认错号。
+   */
+  async function importUrls(
+    guildId: string,
+    urls: readonly string[],
+    createdBy: string,
+  ): Promise<StickerImportResult> {
+    if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+    const pending: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of urls) {
+      const url = raw.trim();
+      if (url === '' || seen.has(url)) continue;
+      seen.add(url);
+      pending.push(url);
+      if (pending.length >= STICKER_IMPORT_MAX) break;
+    }
+
+    const skipped: Array<{ url: string; reason: string }> = [];
+    const accepted: Array<{ url: string; data: Uint8Array; mediaType: string; sha256: string }> = [];
+    // 同一批里两张链接指向同一张图时，库里还查不到（尚未 insert），只能自己记一遍
+    const acceptedDigests = new Set<string>();
+    const total = await store.count(guildId);
+    const room = Math.max(0, STICKER_LIBRARY_MAX - total);
+    let full = room === 0;
+    let index = 0;
+    for (; index < pending.length; index += 1) {
+      if (accepted.length >= room) {
+        full = true;
+        break;
+      }
+      const url = pending[index];
+      const downloaded = await download(url);
+      if (downloaded === null) {
+        skipped.push({ url, reason: '下载不了或不是图片' });
+        continue;
+      }
+      const sha256 = sha256Hex(downloaded.data);
+      const existing = await store.findByDigest(guildId, sha256);
+      if (existing !== null) {
+        skipped.push({ url, reason: '「' + existing.name + '」已经在库里' });
+        continue;
+      }
+      if (acceptedDigests.has(sha256)) {
+        skipped.push({ url, reason: '这一批里重复的图' });
+        continue;
+      }
+      acceptedDigests.add(sha256);
+      accepted.push({ url, data: downloaded.data, mediaType: downloaded.mediaType, sha256 });
+    }
+
+    const imported: Array<{ id: string; name: string }> = [];
+    const createdAt = now().toISOString();
+    for (let start = 0; start < accepted.length; start += STICKER_NAMING_BATCH) {
+      const slice = accepted.slice(start, start + STICKER_NAMING_BATCH);
+      const described = await nameWithVision(slice.map((item) => ({ mediaType: item.mediaType, data: item.data })));
+      for (let offset = 0; offset < slice.length; offset += 1) {
+        const item = slice[offset];
+        const fallback = fallbackStickerName({ sourceKind: 'link', sourceUrl: item.url, label: linkLabel(item.url) });
+        const name = await uniqueName(guildId, described.get(offset) ?? fallback);
+        const entry: StickerEntry = {
+          id: newId(),
+          guildId,
+          name,
+          description: clampStickerDescription(''),
+          sourceKind: 'link',
+          sourceUrl: item.url,
+          mediaType: item.mediaType,
+          bytes: item.data.byteLength,
+          sha256: item.sha256,
+          createdBy: createdBy.trim(),
+          createdAt,
+          sentCount: 0,
+        };
+        try {
+          await store.insert(entry, base64Of(item.data));
+          imported.push({ id: entry.id, name: entry.name });
+        } catch (error) {
+          console.warn('[stickers] 批量导入入库失败：' + describeError(error));
+          skipped.push({ url: item.url, reason: '入库失败' });
+        }
+      }
+    }
+
+    const after = await store.count(guildId);
+    console.info(
+      '[stickers] 批量导入完成 guild=' + guildId + ' imported=' + String(imported.length) +
+        ' skipped=' + String(skipped.length) + ' full=' + String(full),
+    );
+    return { imported, skipped, full, remaining: full ? pending.length - index : 0, total: after };
+  }
+
   async function send(guildId: string, query: string): Promise<StickerOutcome> {
     if (guildId.trim() === '') return { ok: false, message: '这个功能要在服务器里用。' };
     const wanted = query.trim().slice(0, 60);
@@ -459,5 +567,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       const found = await store.findData(guildId, id);
       return found === null ? null : { entry: found.entry, data: bytesOfBase64(found.data) };
     },
+
+    importUrls,
   };
 }
