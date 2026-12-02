@@ -27,6 +27,7 @@
 | ~~P17~~ | ~~表情库（抓图 / 贴图）~~ **已完成**（`sticker-library-1`）：聊天里回复一张图、贴图、自定义表情或图片链接，说「抓表情」就收进这个服务器自己的表情库，说「贴 名字」把库里那张当附件发出来；写入限管理员（ADMINISTRATOR / MANAGE_GUILD），单图 ≤ 512KB、每服 ≤ 300 张、按 sha256 去重，下载只放行公网 http(s)；存储是 SQLite 里 base64 TEXT（双运行时同一张表），命名复用表情认图链路、失败按来源名兜底；后台「表情」页多「表情库」分区（缩略图、改名、备注、删除）；迁移 `0056_sticker_library.sql`，总数 56 | `docs/architecture.md` §105；`test/stickers.core.test.ts` 6 例、`test/node.stickers.test.ts` 5 例、`test/chat.service.test.ts` 3 例 | — |
 | ~~P18~~ | ~~语音房掉线自愈~~ **已完成**（`music-health-1`）：放歌时每 5 秒巡检一次连接与音频，掉出 `Ready` 或 20 秒没有音频数据就按原频道重连并接着放（同一首最多重放一次；10 分钟内最多重连 3 次，超了先退出频道、队列保留），ffmpeg 加 15 秒读超时不再无限挂；日志会留下 `[music] 语音连接 … → Disconnected code=…` 与重连记录；无新迁移，总数 56 | `docs/architecture.md` §106；`test/music.health.test.ts` 7 例 | — |
 | ~~P19~~ | ~~表情库批量导入~~ **已完成**（`sticker-library-2`）：后台「表情」页粘一批图片链接一次入库（一行一条或粘一段文字，路由也能从 `text` 里抽链接），每批最多 20 条、前端按 20 分批并显示「导入中：sent / N」，识图按 6 张分批命名、失败回落链接文件名，单服上限从 300 提到 1000，库满提前收尾并报没试的条数；同批重复靠插入前维护的 `acceptedDigests` 拦住；无新迁移，总数仍 56 | `docs/architecture.md` §107；`test/node.stickers.test.ts` 8 例、`test/admin.crud.test.ts` 39 例 | — |
+| ~~P20~~ | ~~一键导入本服自定义表情~~ **已完成**（`sticker-library-3`）：后台「表情」页多一张「导入本服表情」卡片，填数量（默认 200、上限 1000）点一下就把该服务器已有的自定义表情搬进库；名字直接用表情名、不花识图（`reactionModels.get()` 一次都不调），下载/判重/容量与链接导入共用 `importCandidates` 一条路径，动图存 `.gif`；无新迁移，总数仍 56 | `docs/architecture.md` §108；`test/node.stickers.test.ts` 11 例、`test/admin.crud.test.ts` 39 例 | — |
 | ~~P14~~ | ~~一个身份组一条常驻消息~~ **已完成**（`role-claims-3`）：频道、消息 id 与标题/正文/页脚从「整服一份」下沉到每条领取配置；后台每条配置各自「发布」，再点就是 PATCH 同一条，消息被删（404）才重发，换频道自动清空消息 id；`/xiaoxue` 面板仍是一张清单加下拉；迁移 `0054_role_claim_messages.sql` 给 `role_claims` 加五列并把旧整服文案铺给每条配置，删除 `role_claim_panels`，总数 54 | `docs/architecture.md` §104；`test/node.role-claims.test.ts` 21 例、`test/achievements.panel.test.ts` 14 例 | — | — |
 | ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6）；第二轮 `music-clear-2` 发现预设在这套上下文工具模式下不进 `system`，改成聊天层按原话纠正 `stop`/`play`/无调用（§101.7） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例、`test/chat.service.test.ts` 兜底 4 例 | — | — |
 
@@ -36,14 +37,14 @@
 2. **P3 / P4 两块大的**：P2 已在 `music-store-1` 交付（§98），下一步要么先定图片留存策略（P3），要么先确认 QQ 开放平台的富媒体上行权限（P4）。
 3. **音乐多服务器**已在 `music-rooms-1` 交付（§100），**清空待播队列**随后在 `music-clear-1` 补上（§101），第二轮在 `music-clear-2` 加了按原话纠正的兜底（§101.7）：后台先选服务器再管房间，`music-settings.json` 自动从 v1 升 v2，没有新迁移；部署后到「音乐」页把要放歌的服务器逐台启用并选默认频道，队列要换血就点「清空队列」或在聊天里说「清空队列再放这个歌单」。放歌中途没声或掉线由 `music-health-1`（§106）兜底：5 秒巡检，掉线按原频道重连、音频停滞重放这首，超限先退频道留队列。
 4. **领取身份组**已在 `role-claims-1` 交付（§102），常驻消息先做成整服一条可编辑（`role-claims-2`，§103），再改成**一个身份组一条**（`role-claims-3`，§104），按钮文案也按条可改（`role-claims-4`，仍见 §104）：后台「成就」页新「领取」分区，面板与常驻消息两处入口；部署后到后台把身份组逐条上架，给每条填频道 ID 与文案，先保存再「发布常驻消息」，两个按钮的文案也在这里改（留空 = 领取 / 退还），之后改文案再点发布应编辑同一条，最后用普通账号各点一次领取与退还。成员点击的结果只回给本人，公共消息不会被改（`role-claims-5`）。旧的整服清单消息不再由代码维护，自己删掉即可。
-5. **表情库**已在 `sticker-library-1` 交付（§105）：部署后到后台「表情」页确认「表情库」分区能打开，然后在聊天里回复一张图对机器人说「抓表情」、再说「贴 名字」，最后用普通账号试一次（应提示只有管理员能加）。预设的「表情库」段已于 2026-12-03 写入 `global` 与频道层（抓图 / 贴图 / 列表 / 仅管理员可加），备份与退回见 `docs/architecture.md` §105.9。批量导入在 `sticker-library-2` 补上（§107）：后台粘一批链接一次入库，每批 ≤ 20 条，单服上限提到 1000 张。
+5. **表情库**已在 `sticker-library-1` 交付（§105）：部署后到后台「表情」页确认「表情库」分区能打开，然后在聊天里回复一张图对机器人说「抓表情」、再说「贴 名字」，最后用普通账号试一次（应提示只有管理员能加）。预设的「表情库」段已于 2026-12-03 写入 `global` 与频道层（抓图 / 贴图 / 列表 / 仅管理员可加），备份与退回见 `docs/architecture.md` §105.9。批量导入在 `sticker-library-2` 补上（§107）：后台粘一批链接一次入库，每批 ≤ 20 条，单服上限提到 1000 张。一键导入本服表情在 `sticker-library-3` 补上（§108）：后台填数量点一下即可，清单只能读 bot 已在的服务器，不在的服还得把 bot 拉进去或继续粘链接。
 6. **告一段落**：P9 已交付（§99），文档、门牌、测试三处对齐；剩余 P5–P7 都是「有前置条件才动」的类型，没前置就摆着；P8 已作废（EC2 退役，现役形态见 `docs/hosting.md` §14.0）。
 
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'sticker-library-2'`（`src/workers/gateway/engine.ts:155`）与 `docs/hosting.md:12` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 114 文件 / 2059 例；Node 19 文件 / 222 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 56。
+- 门牌：`GATEWAY_BUILD = 'sticker-library-3'`（`src/workers/gateway/engine.ts:155`）与 `docs/hosting.md:12` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 114 文件 / 2059 例；Node 19 文件 / 225 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 56。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 

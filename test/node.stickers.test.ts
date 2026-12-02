@@ -27,6 +27,8 @@ let seq = 0;
 let admin: boolean;
 let messageStatus: number;
 let messagePayload: Record<string, unknown>;
+let emojis: unknown[];
+let modelLookups: number;
 
 type Handler = (url: URL) => Response | null;
 
@@ -63,6 +65,14 @@ function handler(url: URL): Response | null {
     if (messageStatus !== 200) return new Response('', { status: messageStatus });
     return json(messagePayload);
   }
+  if (path === '/guilds/' + GUILD + '/emojis') return json(emojis);
+  if (url.host === 'cdn.discordapp.com' && path.startsWith('/emojis/')) {
+    // 每个表情 id 给不同字节，否则库里按哈希去重会把第二个当成同一张图
+    const tail = Array.from(path, (ch) => ch.charCodeAt(0) % 256);
+    return path.endsWith('.gif')
+      ? image([...GIF, ...tail], 'image/gif')
+      : image([...PNG, ...tail], 'image/png');
+  }
   if (url.host === 'cdn.discordapp.com' && path.endsWith('.png')) return image(PNG, 'image/png');
   if (url.host === 'media.discordapp.net' && path.endsWith('.gif')) return image(GIF, 'image/gif');
   return null;
@@ -85,7 +95,12 @@ async function makeService(): Promise<StickerService> {
     botToken: 'bot-token',
     fetch: stubFetch(handler),
     apiBase: API,
-    reactionModels: { get: async () => null } as unknown as ReactionModelStore,
+    reactionModels: {
+      get: async () => {
+        modelLookups += 1;
+        return null;
+      },
+    } as unknown as ReactionModelStore,
     keys: { listEnabled: async () => [] } as unknown as KeyRepository,
     providers: {} as Record<ProviderId, LlmProvider>,
     now: () => new Date('2026-12-03T00:00:00.000Z'),
@@ -101,6 +116,8 @@ beforeEach(async () => {
   seq = 0;
   admin = true;
   messageStatus = 200;
+  emojis = [];
+  modelLookups = 0;
   messagePayload = {
     content: '',
     attachments: [
@@ -274,6 +291,64 @@ describe('§105 表情库：批量导入', () => {
     await expect(
       stickers.importUrls('', ['https://cdn.discordapp.com/attachments/1/2/cat.png'], '后台导入'),
     ).rejects.toThrow('服务器 ID 不能为空。');
+  });
+});
+
+describe('§108 表情库：导入本服自定义表情', () => {
+  it('名字直接取表情名，不再花识图；gif 表情按动图存', async () => {
+    const stickers = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: true },
+    ];
+    const result = await stickers.importEmojis(GUILD, 200, '表情导入');
+    expect(result.imported.map((item) => item.name)).toEqual(['blobcat', 'wave']);
+    expect(result).toMatchObject({ full: false, remaining: 0, total: 2 });
+    // 链接导入会问一次识图模型；表情导入不该问
+    expect(modelLookups).toBe(0);
+
+    const list = await stickers.list(GUILD);
+    const blobcat = list.find((entry) => entry.name === 'blobcat');
+    expect(blobcat).toMatchObject({
+      sourceKind: 'emoji',
+      sourceUrl: 'https://cdn.discordapp.com/emojis/123456789012345678.png',
+      mediaType: 'image/png',
+      createdBy: '表情导入',
+    });
+    expect(list.find((entry) => entry.name === 'wave')).toMatchObject({
+      sourceKind: 'emoji',
+      sourceUrl: 'https://cdn.discordapp.com/emojis/223456789012345678.gif',
+      mediaType: 'image/gif',
+    });
+  });
+
+  it('数量按请求截断、同一个表情只算一次，超过上限按默认值收', async () => {
+    const stickers = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'a', animated: false },
+      { id: '123456789012345678', name: 'a-again', animated: false },
+      { id: '223456789012345678', name: 'b', animated: false },
+      { id: '323456789012345678', name: 'c', animated: false },
+    ];
+    const two = await stickers.importEmojis(GUILD, 2, '表情导入');
+    expect(two.imported.map((item) => item.name)).toEqual(['a', 'b']);
+
+    // 再导一次：前两张已在库，第三张补进来
+    const rest = await stickers.importEmojis(GUILD, Number.NaN, '表情导入');
+    expect(rest.imported.map((item) => item.name)).toEqual(['c']);
+    expect(rest.skipped.map((item) => item.reason)).toEqual(['「a」已经在库里', '「b」已经在库里']);
+    expect(await stickers.list(GUILD)).toHaveLength(3);
+  });
+
+  it('名字撞车自动补号，没有服务器 ID 直接报错', async () => {
+    const stickers = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'cat', animated: false },
+      { id: '223456789012345678', name: 'cat', animated: false },
+    ];
+    const result = await stickers.importEmojis(GUILD, 200, '表情导入');
+    expect(result.imported.map((item) => item.name)).toEqual(['cat', 'cat 2']);
+    await expect(stickers.importEmojis('', 10, '表情导入')).rejects.toThrow('服务器 ID 不能为空。');
   });
 });
 

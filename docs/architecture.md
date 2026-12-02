@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 39 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 40 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6881,6 +6881,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §105 | `sticker-library-1` | 2026-12-03 | 表情库：抓图与贴图 |
 | §106 | `music-health-1` | 2026-12-03 | 语音房掉线自愈 |
 | §107 | `sticker-library-2` | 2026-12-03 | 表情库批量导入 |
+| §108 | `sticker-library-3` | 2026-12-03 | 一键导入本服表情 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7304,7 +7305,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 退回 `sticker-library-1`：无迁移、无数据库改动、无后台与前端改动；旧版只是不再自愈，掉线仍会静默停住。
 - 只调门限不需要换门牌：改 `src/node/music/health.ts` 的 `VOICE_HEALTH` 即可，`test/music.health.test.ts` 随常量走。
 
-## 107. 批量导入表情（sticker-library-2，2026-12-03）
+## 107. 批量导入表情（sticker-library-2，2026-12-03；导入本服表情见 §108）
 
 `0056` 那版只能一条消息抓一次、最多 6 张候选；手上有一批 CDN 链接时要发几十条消息。这一版在后台「表情」页加了一个批量导入入口：粘一批链接，一次入库。抓取、贴图与存储口径都不变。
 
@@ -7352,3 +7353,53 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 - 退回 `music-health-1`：无迁移、无表改动；后台批量导入卡片会 404（旧版没有这条路由），单条抓取、贴图与掉线自愈照旧。
 - 只调上限不用换门牌：改 `STICKER_LIBRARY_MAX` / `STICKER_IMPORT_MAX` 即可，测试随常量走。
+
+## 108. 一键导入本服表情（sticker-library-3，2026-12-03）
+
+§107 的批量导入仍然要人一条条复制 CDN 链接。这一版在后台加一个按钮：直接把这个服务器已有的自定义表情全部搬进表情库，名字就用表情名。链接导入原样保留——表情清单只能读 bot 已经在的服务器，不在的服还得把 bot 拉进去或继续粘链接。
+
+### 108.1 需求与边界
+
+- 入口只在后台（`POST /api/stickers/import-emojis`）：聊天侧 `grab` 仍只处理被回复那条或触发消息里的候选，没有自动抓取。
+- 只读 `GET /guilds/{guildId}/emojis`：bot 不在的服务器拿不到清单，Discord 的 4xx 原样进 `STICKERS_FAILED` 的 message。
+- 数量由后台填：默认 200（`STICKER_EMOJI_IMPORT_DEFAULT`），上限 1000（`STICKER_EMOJI_IMPORT_MAX`，与库存上限对齐）；非数字、越界都由服务层夹回来。
+- 名字直接用表情名，不走识图：几百张一次认图又贵又慢；空名或撞名继续走 `fallbackStickerName` 与 `uniqueName`（重名补 ` 2`）。
+- 下载、判重、容量与链接导入同一套：公网 `http(s)`、单图 ≤ 512KB、sha256 去重（含批内 `acceptedDigests`）、库满提前收尾。
+
+### 108.2 契约
+
+- `POST /api/stickers/import-emojis`，body `{ guildId: string, limit?: number }` → 与 §107.2 同一个结果形状 `{ ok, imported, skipped, full, remaining, total }`。
+- `skipped[].url` 是表情 CDN 地址（`https://cdn.discordapp.com/emojis/{id}.gif|png`），原因仍是那四句。
+- 未装配 501 `STICKERS_UNAVAILABLE`；`guildId` 空 400 `BAD_REQUEST`；其它 500 `STICKERS_FAILED`。
+- `StickerAdminPort` 加 `importEmojis(guildId, limit, createdBy)`；`createdBy` 由路由固定写 `表情导入`。
+
+### 108.3 实现
+
+- `src/core/stickers/types.ts`：`STICKER_EMOJI_IMPORT_MAX = 1000`、`STICKER_EMOJI_IMPORT_DEFAULT = 200`、端口方法。
+- `src/node/stickers/service.ts`：`importUrls` 与 `importEmojis` 都收敛到 `importCandidates(guildId, sources, createdBy, useVision)`；`ImportSource = { url, label, sourceKind }`——链接导入 `label` 空、`sourceKind: 'link'`、`useVision: true`；表情导入 `label` 是表情名、`sourceKind: 'emoji'`、`useVision: false`。表情清单按 id 去重后按 `wanted` 截断，动图（`animated: true`）取 `.gif`。
+- `src/workers/http/sticker-routes.ts`：`readCount(body)`（数字或数字字符串，其余 `NaN` 让服务层取默认）+ `POST /api/stickers/import-emojis`，注册在 `GET /api/stickers/:id/file` 之前。
+- 后台（`web/src/pages/ReactionPage.tsx`）：「表情库」分区里的「导入本服表情」卡片——数量输入（1..1000，默认 200）、导入按钮与「导入中…」、摘要与跳过原因复用批量导入那套（`web/src/api.ts` 抽了共用的 `toStickerImportResult`）。
+
+### 108.4 规则
+
+- 表情导入不花识图额度：`reactionModels.get()` 一次都不调，`test/node.stickers.test.ts` 用计数器锁住这条。
+- 名字仍可能撞车：同服两个表情同名叫 `cat` 时第二张入库为 `cat 2`；改名、删除仍走单条 `PATCH` / `DELETE`。
+- 内容相同的两张表情（同字节）仍按 sha256 判重，第二张记 `这一批里重复的图` 或 `「名字」已经在库里`——这是存储口径，不是导入出错。
+- 数量框空着或非数字时前端按 200 发，不让 `Number('') === 0` 被服务端夹成 1。
+
+### 108.5 后台与路由
+
+- 路由多一条 `POST /api/stickers/import-emojis`：后台表情库共六条（§105.6 的四条 + §107.5 的 `import` + 这条）。
+- 页面不新增 CSS、不加依赖；501 只在卡片内报错。
+
+### 108.6 验证
+
+- 定向：`test/node.stickers.test.ts` 11 passed（+3：表情名直接当名字且不调识图、数量截断与跨次判重、同名补 ` 2` 与空 `guildId` 报错）；`test/admin.crud.test.ts` 39 passed（路由清单加 `POST /api/stickers/import-emojis`）；`test/gateway.node.test.ts` 7 passed（门牌 `sticker-library-3`）。
+- 全量：主配置 114 files / 2059 passed；Node 配置 19 files / 225 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-DwUsz5ZR.js` 582.67 kB（gzip 158.20）与 `index-DGvGmigt.css` 31.83 kB。
+- `npm run privacy:scan` 扫描 378 个文件 0 命中。
+- 部署后：`applied=0 skipped=56`、`build=sticker-library-3`；后台「导入本服表情」填数量点一下能把该服表情搬进来。
+
+### 108.7 回滚
+
+- 退回 `sticker-library-2`：无迁移、无表改动；后台「导入本服表情」卡片会 404，链接批量导入、单条抓取与贴图照旧。
+- 只调数量上限不用换门牌：改 `STICKER_EMOJI_IMPORT_MAX` / `STICKER_EMOJI_IMPORT_DEFAULT` 即可，测试随常量走。

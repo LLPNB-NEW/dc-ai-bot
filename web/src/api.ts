@@ -1055,29 +1055,11 @@ export interface StickerImportResult {
   total: number;
 }
 
-/**
- * 粘贴文本 → 图片链接：按空白 / 逗号切开，只留 http(s) 开头，去掉尾部标点，去重后保持原顺序。
- * 成段粘贴时链接末尾常粘着中文标点或括号，不去掉会整条下载失败。
- */
-export function parseStickerUrlText(text: string): string[] {
-  const urls: string[] = [];
-  const seen = new Set<string>();
-  for (const piece of text.split(/[\s,，]+/)) {
-    const url = piece.replace(/[)\]}>"'.,;:!?，。；：！？、…]+$/u, '');
-    if (!/^https?:\/\//i.test(url)) continue;
-    if (seen.has(url)) continue;
-    seen.add(url);
-    urls.push(url);
-  }
-  return urls;
-}
-
-/** POST /api/stickers/import：一次最多 STICKER_IMPORT_BATCH 条，调用方自己分批；回包缺数组时抛错。 */
-export async function importStickers(guildId: string, urls: string[]): Promise<StickerImportResult> {
-  const result = await request<unknown>('POST', '/api/stickers/import', { guildId: guildId.trim(), urls });
-  const source = toRecord(result);
+/** 两条导入路由回同一个形状：坏条目按其余列表函数的口径丢掉，缺数组直接抛错。 */
+function toStickerImportResult(raw: unknown, incompleteMessage: string): StickerImportResult {
+  const source = toRecord(raw);
   if (!Array.isArray(source.imported) || !Array.isArray(source.skipped)) {
-    throw new Error('导入表情失败：服务器返回的数据不完整');
+    throw new Error(incompleteMessage);
   }
   const imported: Array<{ id: string; name: string }> = [];
   for (const entry of source.imported) {
@@ -1102,6 +1084,38 @@ export async function importStickers(guildId: string, urls: string[]): Promise<S
     remaining: toCount(source.remaining),
     total: toCount(source.total),
   };
+}
+
+/**
+ * 粘贴文本 → 图片链接：按空白 / 逗号切开，只留 http(s) 开头，去掉尾部标点，去重后保持原顺序。
+ * 成段粘贴时链接末尾常粘着中文标点或括号，不去掉会整条下载失败。
+ */
+export function parseStickerUrlText(text: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const piece of text.split(/[\s,，]+/)) {
+    const url = piece.replace(/[)\]}>"'.,;:!?，。；：！？、…]+$/u, '');
+    if (!/^https?:\/\//i.test(url)) continue;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
+/** POST /api/stickers/import：一次最多 STICKER_IMPORT_BATCH 条，调用方自己分批；回包缺数组时抛错。 */
+export async function importStickers(guildId: string, urls: string[]): Promise<StickerImportResult> {
+  const result = await request<unknown>('POST', '/api/stickers/import', { guildId: guildId.trim(), urls });
+  return toStickerImportResult(result, '导入表情失败：服务器返回的数据不完整');
+}
+
+/** POST /api/stickers/import-emojis：把 bot 已在的服务器里的自定义表情整批搬进库；limit 交给服务端夹到 1..1000。 */
+export async function importServerEmojis(guildId: string, limit: number): Promise<StickerImportResult> {
+  const result = await request<unknown>('POST', '/api/stickers/import-emojis', {
+    guildId: guildId.trim(),
+    limit,
+  });
+  return toStickerImportResult(result, '导入本服表情失败：服务器返回的数据不完整');
 }
 
 // §25.2/§25.3 后台手动改摘要：字段与后端 ConversationSummary 逐字对齐（web 侧本地定义，不跨 web 根 import）。

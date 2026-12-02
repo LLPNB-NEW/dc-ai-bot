@@ -33,6 +33,17 @@ function readUrls(body: Record<string, unknown>): string[] {
   return text === '' ? [] : extractImageLinks(text);
 }
 
+/** 数量框：非数字就交给服务层取默认值，不在路由里报错 */
+function readCount(body: Record<string, unknown>): number {
+  const value = body['limit'];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Number.NaN;
+}
+
 function readGuildId(c: Context, body?: Record<string, unknown> | null): string {
   const fromQuery = c.req.query('guildId');
   if (typeof fromQuery === 'string' && fromQuery.trim() !== '') return fromQuery.trim();
@@ -75,6 +86,21 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     if (guildId === '' || urls.length === 0) return badRequest(c);
     try {
       const result = await stickers.importUrls(guildId, urls, '后台导入');
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 本服自定义表情一键入库：后台点一下，服务层去拉 /guilds/{id}/emojis 再走同一条导入路径
+  app.post('/api/stickers/import-emojis', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    if (guildId === '') return badRequest(c);
+    const limit = body === null ? Number.NaN : readCount(body);
+    try {
+      const result = await stickers.importEmojis(guildId, limit, '表情导入');
       return c.json({ ok: true, ...result });
     } catch (error) {
       return failure(c, error);

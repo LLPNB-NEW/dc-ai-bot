@@ -28,6 +28,7 @@ import {
   fetchReactionModel,
   fetchReactionTemplates,
   fetchStickers,
+  importServerEmojis,
   importStickers,
   listTemplateVars,
   normalizeScopeId,
@@ -107,8 +108,11 @@ function describeStickerError(error: unknown): string {
 
 // 批量导入的 501 与列表不同：整组路由在 Workers 上根本没装配，文案要说清是「这个运行时不能导入」。
 function describeStickerImportError(error: unknown): string {
-  if (error instanceof ApiError && error.code === 'STICKERS_UNAVAILABLE') {
-    return '当前运行时不能导入表情（需要 Node 运行时）。';
+  if (error instanceof ApiError) {
+    if (error.code === 'STICKERS_UNAVAILABLE') return '当前运行时不能导入表情（需要 Node 运行时）。';
+    // 500 STICKERS_FAILED 的 payload.message 才是真正原因（拉不到表情清单 / 下载失败），错误码本身没人看得懂。
+    const message = typeof error.payload.message === 'string' ? error.payload.message.trim() : '';
+    if (message !== '') return message;
   }
   return describeStickerError(error);
 }
@@ -180,7 +184,15 @@ function formatStickerBytes(bytes: number): string {
 }
 
 // 摘要口径固定：先报成功 / 跳过，库满时补一句；跳过的原因先去重，最多列 5 条、每条截到 120 字。
-function buildStickerImportSummary(imported: number, skipped: number, reasons: string[], full: boolean): string {
+// remaining / total 只有「导入本服表情」传：前者是库满后没试的条数，后者是导入后库里的总数。
+function buildStickerImportSummary(
+  imported: number,
+  skipped: number,
+  reasons: string[],
+  full: boolean,
+  remaining?: number,
+  total?: number,
+): string {
   const unique: string[] = [];
   for (const reason of reasons) {
     const text = reason.trim();
@@ -188,7 +200,14 @@ function buildStickerImportSummary(imported: number, skipped: number, reasons: s
     unique.push(text);
   }
   const parts = ['成功 ' + String(imported) + ' 张，跳过 ' + String(skipped) + ' 张'];
-  if (full) parts.push('库里满了（上限 1000 张），剩下的没导');
+  if (full) {
+    parts.push(
+      typeof remaining === 'number' && remaining > 0
+        ? '库里满了（上限 1000 张），剩下的 ' + String(remaining) + ' 条没导'
+        : '库里满了（上限 1000 张），剩下的没导',
+    );
+  }
+  if (typeof total === 'number' && total > 0) parts.push('库里现在共 ' + String(total) + ' 张');
   if (unique.length > 0) {
     const shown = unique.slice(0, 5).map((text) => (text.length > 120 ? text.slice(0, 120) + '…' : text));
     parts.push('跳过的原因：' + shown.join('；'));
@@ -256,6 +275,10 @@ export default function ReactionPage() {
   const [stickerImportProgress, setStickerImportProgress] = useState('');
   const [stickerImportSummary, setStickerImportSummary] = useState('');
   const [stickerImportError, setStickerImportError] = useState('');
+  const [stickerEmojiLimit, setStickerEmojiLimit] = useState('200');
+  const [stickerEmojiImporting, setStickerEmojiImporting] = useState(false);
+  const [stickerEmojiSummary, setStickerEmojiSummary] = useState('');
+  const [stickerEmojiError, setStickerEmojiError] = useState('');
 
   useEffect(() => {
     void load();
@@ -536,6 +559,38 @@ export default function ReactionPage() {
     }
     // 只有真的进了库才刷新列表：501 之类的失败不必再把列表打一次。
     if (imported > 0) await loadStickers(target);
+  }
+
+  // 本服表情一键入库：数量空着 / 非数字就当 200，越界由服务端夹到 1..1000。
+  async function importGuildEmojis(): Promise<void> {
+    if (stickerEmojiImporting) return;
+    const target = guildId.trim();
+    if (target === '') return;
+    const raw = stickerEmojiLimit.trim();
+    const parsed = raw === '' ? Number.NaN : Number(raw);
+    const limit = Number.isFinite(parsed) ? Math.trunc(parsed) : 200;
+    setStickerEmojiSummary('');
+    setStickerEmojiError('');
+    setStickerEmojiImporting(true);
+    try {
+      const result = await importServerEmojis(target, limit);
+      setStickerEmojiSummary(
+        buildStickerImportSummary(
+          result.imported.length,
+          result.skipped.length,
+          result.skipped.map((item) => item.reason),
+          result.full,
+          result.remaining,
+          result.total,
+        ),
+      );
+      // 和批量导入同一口径：真的进了库才刷新，重复导入 / 501 不必再把列表打一次。
+      if (result.imported.length > 0) await loadStickers(target);
+    } catch (err) {
+      setStickerEmojiError(describeStickerImportError(err));
+    } finally {
+      setStickerEmojiImporting(false);
+    }
   }
 
   function currentGuideTarget(): { scope: Scope; scopeId: string } {
@@ -1285,6 +1340,34 @@ export default function ReactionPage() {
             </button>
             <button type="button" className="ghost" disabled={stickerImporting} onClick={clearStickerImport}>
               清空
+            </button>
+          </div>
+        </div>
+        <div className="card">
+          <h3>导入本服表情</h3>
+          <p className="hint">
+            把机器人已在的服务器里的自定义表情一次搬进表情库：只能读 bot 已经在的服务器，名字直接用表情名，不再花识图。
+          </p>
+          <label className="field">
+            <span>导入数量上限</span>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={stickerEmojiLimit}
+              onChange={(event) => setStickerEmojiLimit(event.target.value)}
+            />
+          </label>
+          {stickerEmojiSummary === '' ? null : <p className="ok">{stickerEmojiSummary}</p>}
+          {stickerEmojiError === '' ? null : <p className="error">{stickerEmojiError}</p>}
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={stickerEmojiImporting || guildId.trim() === ''}
+              onClick={() => void importGuildEmojis()}
+            >
+              {stickerEmojiImporting ? '导入中…' : '导入'}
             </button>
           </div>
         </div>

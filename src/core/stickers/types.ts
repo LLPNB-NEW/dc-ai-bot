@@ -33,6 +33,12 @@ export const STICKER_NAMING_BATCH = 6;
 /** 批量导入一次最多收多少条链接：后台按这个数字分组循环，服务端按同一数字截断 */
 export const STICKER_IMPORT_MAX = 20;
 
+/** 一次「导入本服自定义表情」最多搬多少张：留到库存上限，后台可以填更小的数 */
+export const STICKER_EMOJI_IMPORT_MAX = 1000;
+
+/** 后台数量框的默认值：一次搬两百个表情已经够快，也不会把整库塞满 */
+export const STICKER_EMOJI_IMPORT_DEFAULT = 200;
+
 /** 允许入库的媒体类型：动图只认 gif/apng，lottie 贴图不是图片，抓不了 */
 export const STICKER_MEDIA_TYPES: readonly string[] = [
   'image/png',
@@ -137,4 +143,6 @@ export interface StickerAdminPort {
   read(guildId: string, id: string): Promise<{ entry: StickerEntry; data: Uint8Array } | null>;
   /** 粘贴一批图片链接直接入库；按 STICKER_IMPORT_MAX 截断，命名同抓取（识图，失败回落文件名） */
   importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
+  /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，名字直接用表情名、不花识图 */
+  importEmojis(guildId: string, limit: number, createdBy: string): Promise<StickerImportResult>;
 }

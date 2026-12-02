@@ -19,6 +19,7 @@ import {
   clampStickerDescription,
   clampStickerName,
   collectStickerCandidates,
+  emojiCdnUrl,
   fallbackStickerName,
   isAllowedStickerUrl,
   isStickerMediaType,
@@ -27,6 +28,8 @@ import {
   urlPath,
 } from '../../core/stickers/sticker';
 import {
+  STICKER_EMOJI_IMPORT_DEFAULT,
+  STICKER_EMOJI_IMPORT_MAX,
   STICKER_IMPORT_MAX,
   STICKER_LIBRARY_MAX,
   STICKER_MAX_BYTES,
@@ -42,6 +45,7 @@ import type {
   StickerOutcome,
   StickerPort,
   StickerSource,
+  StickerSourceKind,
 } from '../../core/stickers/types';
 import type { LlmImage, LlmProvider, ProviderId, ReactionModelConfig } from '../../core/types';
 import { StickerStore } from '../../workers/db/sticker-store';
@@ -68,6 +72,13 @@ const MANAGE_GUILD = 1n << 5n;
 
 /** 一次抓取最多处理几个候选：抓 6 张已经够用，再多就是误触 */
 const GRAB_LIMIT = STICKER_NAMING_BATCH;
+
+/** 导入的入参归一：链接导入名字空着，表情导入带来表情名 */
+interface ImportSource {
+  url: string;
+  label: string;
+  sourceKind: StickerSourceKind;
+}
 
 interface DiscordMessagePayload {
   content?: string;
@@ -416,18 +427,59 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     createdBy: string,
   ): Promise<StickerImportResult> {
     if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
-    const pending: string[] = [];
+    const sources: ImportSource[] = [];
     const seen = new Set<string>();
     for (const raw of urls) {
       const url = raw.trim();
       if (url === '' || seen.has(url)) continue;
       seen.add(url);
-      pending.push(url);
-      if (pending.length >= STICKER_IMPORT_MAX) break;
+      sources.push({ url, label: '', sourceKind: 'link' });
+      if (sources.length >= STICKER_IMPORT_MAX) break;
     }
+    return importCandidates(guildId, sources, createdBy, true);
+  }
 
+  /**
+   * 本服自定义表情一键入库：表情名就是名字，不再花识图的钱——几百张一次认图又贵又慢。
+   * 表情清单只能读 bot 已在的服务器，不在的服还得把 bot 拉进去，或继续粘链接。
+   */
+  async function importEmojis(
+    guildId: string,
+    limit: number,
+    createdBy: string,
+  ): Promise<StickerImportResult> {
+    if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+    const wanted = Number.isFinite(limit)
+      ? Math.min(Math.max(Math.trunc(limit), 1), STICKER_EMOJI_IMPORT_MAX)
+      : STICKER_EMOJI_IMPORT_DEFAULT;
+    const listed = await discord<unknown>('/guilds/' + encodeURIComponent(guildId) + '/emojis');
+    const sources: ImportSource[] = [];
+    const seen = new Set<string>();
+    for (const raw of Array.isArray(listed) ? listed : []) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const emoji = raw as { id?: unknown; name?: unknown; animated?: unknown };
+      const id = typeof emoji.id === 'string' ? emoji.id.trim() : '';
+      if (id === '' || seen.has(id)) continue;
+      seen.add(id);
+      sources.push({
+        url: emojiCdnUrl(id, emoji.animated === true),
+        label: typeof emoji.name === 'string' ? emoji.name : '',
+        sourceKind: 'emoji',
+      });
+      if (sources.length >= wanted) break;
+    }
+    return importCandidates(guildId, sources, createdBy, false);
+  }
+
+  /** 下载 → 判重 → （可选）识图命名 → 入库：链接导入与表情导入共用这一条路径 */
+  async function importCandidates(
+    guildId: string,
+    pending: readonly ImportSource[],
+    createdBy: string,
+    useVision: boolean,
+  ): Promise<StickerImportResult> {
     const skipped: Array<{ url: string; reason: string }> = [];
-    const accepted: Array<{ url: string; data: Uint8Array; mediaType: string; sha256: string }> = [];
+    const accepted: Array<{ source: ImportSource; data: Uint8Array; mediaType: string; sha256: string }> = [];
     // 同一批里两张链接指向同一张图时，库里还查不到（尚未 insert），只能自己记一遍
     const acceptedDigests = new Set<string>();
     const total = await store.count(guildId);
@@ -439,42 +491,46 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
         full = true;
         break;
       }
-      const url = pending[index];
-      const downloaded = await download(url);
+      const source = pending[index];
+      const downloaded = await download(source.url);
       if (downloaded === null) {
-        skipped.push({ url, reason: '下载不了或不是图片' });
+        skipped.push({ url: source.url, reason: '下载不了或不是图片' });
         continue;
       }
       const sha256 = sha256Hex(downloaded.data);
       const existing = await store.findByDigest(guildId, sha256);
       if (existing !== null) {
-        skipped.push({ url, reason: '「' + existing.name + '」已经在库里' });
+        skipped.push({ url: source.url, reason: '「' + existing.name + '」已经在库里' });
         continue;
       }
       if (acceptedDigests.has(sha256)) {
-        skipped.push({ url, reason: '这一批里重复的图' });
+        skipped.push({ url: source.url, reason: '这一批里重复的图' });
         continue;
       }
       acceptedDigests.add(sha256);
-      accepted.push({ url, data: downloaded.data, mediaType: downloaded.mediaType, sha256 });
+      accepted.push({ source, data: downloaded.data, mediaType: downloaded.mediaType, sha256 });
     }
 
     const imported: Array<{ id: string; name: string }> = [];
     const createdAt = now().toISOString();
     for (let start = 0; start < accepted.length; start += STICKER_NAMING_BATCH) {
       const slice = accepted.slice(start, start + STICKER_NAMING_BATCH);
-      const described = await nameWithVision(slice.map((item) => ({ mediaType: item.mediaType, data: item.data })));
+      const described = useVision
+        ? await nameWithVision(slice.map((item) => ({ mediaType: item.mediaType, data: item.data })))
+        : null;
       for (let offset = 0; offset < slice.length; offset += 1) {
         const item = slice[offset];
-        const fallback = fallbackStickerName({ sourceKind: 'link', sourceUrl: item.url, label: linkLabel(item.url) });
-        const name = await uniqueName(guildId, described.get(offset) ?? fallback);
+        const label = item.source.label.trim() !== '' ? item.source.label : linkLabel(item.source.url);
+        const fallback = fallbackStickerName({ sourceKind: item.source.sourceKind, sourceUrl: item.source.url, label });
+        const proposed = described?.get(offset) ?? fallback;
+        const name = await uniqueName(guildId, proposed);
         const entry: StickerEntry = {
           id: newId(),
           guildId,
           name,
           description: clampStickerDescription(''),
-          sourceKind: 'link',
-          sourceUrl: item.url,
+          sourceKind: item.source.sourceKind,
+          sourceUrl: item.source.url,
           mediaType: item.mediaType,
           bytes: item.data.byteLength,
           sha256: item.sha256,
@@ -487,7 +543,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
           imported.push({ id: entry.id, name: entry.name });
         } catch (error) {
           console.warn('[stickers] 批量导入入库失败：' + describeError(error));
-          skipped.push({ url: item.url, reason: '入库失败' });
+          skipped.push({ url: item.source.url, reason: '入库失败' });
         }
       }
     }
@@ -499,7 +555,6 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     );
     return { imported, skipped, full, remaining: full ? pending.length - index : 0, total: after };
   }
-
   async function send(guildId: string, query: string): Promise<StickerOutcome> {
     if (guildId.trim() === '') return { ok: false, message: '这个功能要在服务器里用。' };
     const wanted = query.trim().slice(0, 60);
@@ -569,5 +624,6 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     },
 
     importUrls,
+    importEmojis,
   };
 }
