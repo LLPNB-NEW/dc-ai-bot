@@ -36,6 +36,7 @@ import type {
   MusicTrackInfo,
 } from '../../core/music/port';
 import type { ChannelClient, DiscordChannel } from '../../workers/gateway/channel-rest';
+import { VOICE_HEALTH, decideVoiceHealth } from './health';
 import { MusicError, type QqMusicClient, type Song } from './qq-music';
 import type { PlaylistStore } from './playlists';
 
@@ -126,6 +127,9 @@ const FFMPEG_ARGS = [
   '1',
   '-reconnect_delay_max',
   '5',
+  // 读不到数据时 15 秒就失败退出，别让 ffmpeg 永远挂着而播放器一直在等
+  '-rw_timeout',
+  '15000000',
   '-headers',
   'Referer: https://y.qq.com/\nUser-Agent: Mozilla/5.0\n',
   '-i',
@@ -191,6 +195,18 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
   let skipRequested = false;
   let activeChannelId = '';
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 掉出 Ready 的时刻；Ready 时是 null。 */
+  let notReadySince: number | null = null;
+  /** 上一次 ffmpeg 吐出音频数据的时刻。 */
+  let lastAudioAt = 0;
+  /** 健康巡检定时器；连着的时候才跑。 */
+  let healthTimer: ReturnType<typeof setInterval> | null = null;
+  /** 恢复流程正在跑，避免两个巡检周期同时重连。 */
+  let recovering = false;
+  /** 最近的几次重连时刻，按时间窗限流；被踢时不至于反复进屋。 */
+  let recoverTimes: number[] = [];
+  /** 这首已经自动重放过几次；自然播完或切歌时归零。 */
+  let restartsForCurrent = 0;
   let playGeneration = 0;
   let disposed = false;
   let channelsCache: MusicChannelInfo[] = [];
@@ -236,7 +252,17 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
     }
   }
 
+  function stopHealthWatch(): void {
+    if (healthTimer !== null) {
+      clearInterval(healthTimer);
+      healthTimer = null;
+    }
+  }
+
   function destroyVoice(): void {
+    stopHealthWatch();
+    notReadySince = null;
+    lastAudioAt = 0;
     playGeneration += 1;
     killFfmpeg();
     current = null;
@@ -285,14 +311,23 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
     return channelsCache.find((channel) => channel.id === channelId)?.name ?? '';
   }
 
+  /** 连上之后统一归零并开始巡检：两条「已经连上」的路径都走这里。 */
+  function markReady(): void {
+    notReadySince = null;
+    lastAudioAt = Date.now();
+    startHealthWatch();
+  }
+
   async function ensureConnection(channelId?: string): Promise<void> {
     if (disposed) throw new MusicError('音乐服务已经停止。');
     const target = (channelId ?? '').trim() || defaultChannelId;
     if (target === '') throw new MusicError('这间还没选默认语音频道，先指定一个频道再进。');
     if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
       if (activeChannelId === target) {
-        if (connection.state.status === VoiceConnectionStatus.Ready) return;
-        await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+        if (connection.state.status !== VoiceConnectionStatus.Ready) {
+          await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+        }
+        markReady();
         return;
       }
       // 换频道必须先销毁旧连接：一个 guild 只能有一个 voice connection
@@ -327,6 +362,21 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
     connection = nextConnection;
     activeChannelId = target;
 
+    // 状态变化一定要留下痕迹：语音连接是静默断的，没有这行日志事后什么都查不到
+    nextConnection.on('stateChange', (previous, next) => {
+      if (previous.status === next.status) return;
+      const code =
+        next.status === VoiceConnectionStatus.Disconnected && 'closeCode' in next
+          ? ' code=' + String(next.closeCode)
+          : '';
+      console.log('[music] 语音连接 ' + previous.status + ' → ' + next.status + code);
+      if (next.status === VoiceConnectionStatus.Ready) {
+        notReadySince = null;
+      } else if (notReadySince === null) {
+        notReadySince = Date.now();
+      }
+    });
+
     const nextPlayer = createAudioPlayer({
       behaviors: { noSubscriber: NoSubscriberBehavior.Play },
     });
@@ -338,6 +388,8 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       const finished = currentEntry;
       current = null;
       currentEntry = null;
+      lastAudioAt = 0;
+      restartsForCurrent = 0;
       killFfmpeg();
       if (finished !== null && requeueFinished(queue, finished, repeat, skipRequested)) {
         history.push(finished);
@@ -352,6 +404,8 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       current = null;
       currentEntry = null;
       skipRequested = false;
+      lastAudioAt = 0;
+      restartsForCurrent = 0;
       killFfmpeg();
       void playNext();
     });
@@ -371,6 +425,7 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
 
     try {
       await entersState(nextConnection, VoiceConnectionStatus.Ready, 20_000);
+      markReady();
     } catch (error) {
       console.error('[music] 进入语音频道失败：', error);
       destroyVoice();
@@ -388,6 +443,108 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       }
     }, options.idleLeaveMs);
     idleTimer.unref();
+  }
+
+  function recentRecoveries(now: number): number {
+    recoverTimes = recoverTimes.filter((at) => now - at < VOICE_HEALTH.recoverWindowMs);
+    return recoverTimes.length;
+  }
+
+  /** 重放当前这首：塞回队首、清掉播放状态，让 playNext 重新解析地址再放一次。 */
+  function repairCurrent(reason: string): void {
+    const entry = currentEntry;
+    if (entry === null) return;
+    restartsForCurrent += 1;
+    console.warn('[music] 播放中断（' + reason + '），重放这首：' + songLine(entry.song));
+    current = null;
+    currentEntry = null;
+    lastAudioAt = 0;
+    killFfmpeg();
+    queue.unshift({ song: entry.song });
+    const activePlayer = player;
+    if (activePlayer !== null && activePlayer.state.status !== AudioPlayerStatus.Idle) {
+      activePlayer.stop(true);
+      return;
+    }
+    void playNext();
+  }
+
+  /** 这首重放过还是没声音，跳下一首。 */
+  function skipStalledTrack(reason: string): void {
+    console.warn('[music] ' + reason + '，跳到下一首。');
+    current = null;
+    currentEntry = null;
+    lastAudioAt = 0;
+    restartsForCurrent = 0;
+    killFfmpeg();
+    const activePlayer = player;
+    if (activePlayer !== null && activePlayer.state.status !== AudioPlayerStatus.Idle) {
+      activePlayer.stop(true);
+      return;
+    }
+    void playNext();
+  }
+
+  /** 连接掉出 Ready 后的自救：重建一条连接，把刚才那首从头上再放一遍。 */
+  async function recoverConnection(reason: string): Promise<void> {
+    if (recovering || disposed || connection === null) return;
+    recovering = true;
+    recoverTimes.push(Date.now());
+    const resume = currentEntry;
+    const target = activeChannelId || defaultChannelId;
+    console.warn('[music] ' + reason + '；重进「' + (channelNameOf(target) || target || '未选频道') + '」接着放');
+    if (resume !== null) queue.unshift({ song: resume.song });
+    destroyVoice();
+    try {
+      await ensureConnection(target);
+      if (resume !== null) await playNext();
+      console.log('[music] 已重新进入语音频道，继续播放。');
+    } catch (error) {
+      console.warn('[music] 重新进入语音频道失败：' + errorMessage(error));
+    } finally {
+      recovering = false;
+    }
+  }
+
+  function healthTick(): void {
+    if (disposed || connection === null) return;
+    const now = Date.now();
+    const status = connection.state.status;
+    const action = decideVoiceHealth({
+      connected: status === VoiceConnectionStatus.Ready,
+      hasWork: current !== null || queue.length > 0,
+      notReadyForMs: notReadySince === null ? 0 : now - notReadySince,
+      audioIdleForMs: lastAudioAt === 0 ? 0 : now - lastAudioAt,
+      playing: player !== null && player.state.status === AudioPlayerStatus.Playing,
+      restarts: restartsForCurrent,
+      recoveries: recentRecoveries(now),
+    });
+    // 反复重连也不行：先退出频道别做僵尸，队列留着，下一条点歌再连
+    if (
+      !recovering &&
+      status !== VoiceConnectionStatus.Ready &&
+      (current !== null || queue.length > 0) &&
+      recentRecoveries(now) >= VOICE_HEALTH.recoverLimit
+    ) {
+      console.warn('[music] 语音连接反复断开，先退出频道；队列保留，再点歌会重新连。');
+      destroyVoice();
+      return;
+    }
+    if (action === 'reconnect') {
+      void recoverConnection('语音连接停在 ' + status + ' 已经 ' + String(now - (notReadySince ?? now)) + 'ms');
+    } else if (action === 'restart-track') {
+      repairCurrent('已经 ' + String(now - lastAudioAt) + 'ms 没有音频数据');
+    } else if (action === 'skip-track') {
+      skipStalledTrack('这首重放过还是卡住');
+    }
+  }
+
+  function startHealthWatch(): void {
+    stopHealthWatch();
+    if (disposed) return;
+    const timer = setInterval(healthTick, 5_000);
+    if (typeof timer.unref === 'function') timer.unref();
+    healthTimer = timer;
   }
 
   async function playNext(): Promise<void> {
@@ -444,8 +601,16 @@ export function createMusicRoom(options: MusicRoomOptions): MusicRoom {
       process.once('close', (code: number | null) => {
         if (code !== null && code !== 0 && generation === playGeneration) {
           console.warn('[music] ffmpeg 退出 code=' + String(code) + '：' + stderr.trim());
+          // 播放中掉线/读超时：ffmpeg 自己退出了，先重放一次，别再静默挂着
+          if (!disposed && current !== null) repairCurrent('ffmpeg 退出 code=' + String(code));
         }
       });
+
+      // 记下最后一次出数据的时间：健康巡检靠它判断「还在播但没声音了」
+      process.stdout.on('data', () => {
+        lastAudioAt = Date.now();
+      });
+      lastAudioAt = Date.now();
 
       const resource = createAudioResource(process.stdout, { inputType: StreamType.OggOpus });
       activePlayer.play(resource);

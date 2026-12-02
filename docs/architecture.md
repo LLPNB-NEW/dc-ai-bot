@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 37 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 38 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6879,6 +6879,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §104 | `role-claims-4` | 2026-12-02 | 领取按钮文案按条可改 |
 | §104 | `role-claims-5` | 2026-12-02 | 点击常驻消息不再改写它 |
 | §105 | `sticker-library-1` | 2026-12-03 | 表情库：抓图与贴图 |
+| §106 | `music-health-1` | 2026-12-03 | 语音房掉线自愈 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7263,5 +7264,40 @@ grep -n '^## ' docs/architecture.md | tail -5
 ### 105.9 线上预设（2026-12-03 已写入两层）
 
 - 预设不随仓库走：`global` 与频道 `1562164723854610453` 两层各追加一段 `name=表情库`、`role=system`、`placement=before`、`id=seg-stickers-1`、372 字的段落，原有 55 段逐字未变（写入后读回 `count=56`、`oldSame=true`）。新段排在数组末尾，因此是该层最后一条 `before` 段。
-- 段内容要点：能收图再用；被回复的消息是图/贴图/自定义表情/图片链接且对方说「抓表情」「收下这张」「存进表情库」时 `action=grab`（消息由系统取，不要自己编 id）；说「贴 xxx」「发一下 xxx」「来张 xxx」且是库里名字时 `action=send`、`query` 填名字；问「表情库有什么」用 `action=list`；只有管理员能加图，非管理员直说；工具返回的是真实结果，不许编名字或数量。
+- 按「线上预设不进仓库文档」的规矩，这里只记录已配置这件事：段内的具体说法与规则不再抄进文档。
 - 退回：改动前两份整组 JSON 备份在部署用户家目录的 `prompts-backup-sticker-library-1.json`（299136 字节，600），按 `scope`/`scopeId` 整组 `PUT /api/prompts` 即可还原。预设每条消息现取（`src/core/chat/service.ts`），改完不用重启容器。
+
+## 106. 语音房掉线自愈（music-health-1，2026-12-03）
+
+### 106.1 需求与判断
+
+- 现象（2026-12-03 用户报告）：语音房放歌放着放着，bot 还在频道里但没声音了，歌没播完；出现时间不固定，有时几小时没事。
+- 现场事后查不到：`@discordjs/voice` 的连接对象只挂了 `error` 与 `Destroyed` 两个监听，正常掉线（`Disconnected`）一行日志都不留；容器 `RestartCount=0`、无 OOM、无错误日志，说明进程没死，是连接或音频流静默停住。
+- 两种停法都对得上症状：① 连接掉出 `Ready`——`@discordjs/voice` 只在 close code 不是 4014 时自动 rejoin，4014 会留在 `Disconnected`，人在频道里但收不到音频；② 连接还在 `Ready`，但 ffmpeg 的 HTTP 读卡住，播放器一直 `Playing`、一个字节都不出。
+- 排除空闲退房：`scheduleIdleLeave` 只在 `current === null && queue.length === 0` 时销毁连接，队列没播完走不到。
+
+### 106.2 实现
+
+- 新增纯函数模块 `src/node/music/health.ts`：`VOICE_HEALTH`（`notReadyGraceMs: 12_000`、`audioStallMs: 20_000`、`maxRestartsPerTrack: 1`、`recoverLimit: 3`、`recoverWindowMs: 10 * 60_000`）与 `decideVoiceHealth(snapshot)` → `'none' | 'reconnect' | 'restart-track' | 'skip-track'`。连接 Ready 时只看音频停滞（停滞且这首已重放过 → 跳过）；未 Ready 时先给 12 秒宽限（`@discordjs/voice` 自己的重连在跑），宽限过了且 10 分钟内重连没到 3 次才 `reconnect`。
+- `src/node/music/room.ts`：连接上挂 `stateChange`，状态一变打 `[music] 语音连接 <旧> → <新>`（`Disconnected` 带 `code=`），掉出 Ready 记 `notReadySince`；ffmpeg 的 `stdout` 数据与播放器 `Playing` / `Idle` / `error` 都刷新 `lastAudioAt`；`FFMPEG_ARGS` 加 `-rw_timeout 15000000`，15 秒读不到数据就让 ffmpeg 退出，不再无限挂着。
+- 每 5 秒一次 `healthTick()`（连上即启动，销毁即停，`unref`）：`reconnect` → `recoverConnection()`（互斥、记一次重连、当前这首塞回队首、销毁连接、按原频道重进、接着放）；`restart-track` → `repairCurrent()`（重放一次并计数）；`skip-track` → `skipStalledTrack()`。ffmpeg 非 0 退出且仍是当前这代播放时也走 `repairCurrent()`。
+- 反复掉线保护：10 分钟内重连满 3 次且仍未 Ready、还有活，打 `[music] 语音连接反复断开，先退出频道；队列保留，再点歌会重新连。` 并 `destroyVoice()`，不做僵尸；队列与播放模式留在内存和 `music-settings.json` 里。
+
+### 106.3 规则
+
+- 重连要按「原频道」算：`destroyVoice()` 会清空 `activeChannelId`，所以先取 `activeChannelId || defaultChannelId` 再销毁。
+- 同一首最多自动重放一次（`maxRestartsPerTrack: 1`），第二次仍停滞就跳过，避免坏地址无限重试。
+- 自愈只在日志里留痕，不往聊天发提示：用户看到的是音乐继续，而不是一串系统消息。
+- 门限只写在 `health.ts`，`room.ts` 只消费决策结果；调参只改常量与测试，不碰播放逻辑。
+
+### 106.4 验证
+
+- 新增 `test/music.health.test.ts` 7 例（主配置）：正常出声 `none`、没在播 `none`、Ready 且停滞 `restart-track`、重放过仍停滞 `skip-track`、未 Ready 的宽限期边界、没活不重连、重连次数到上限 `none`。
+- 定向回归：`test/node.music-rooms.test.ts` 5 例、`test/node.music.test.ts` 13 例；`npm run typecheck` exit 0。
+- 全量：主配置 114 files / 2059 passed；Node 配置 19 files / 219 passed + 2 skipped。
+- 真实掉线要等自然发生才算验收完：部署后日志里应能看到 `[music] 语音连接 Ready → Disconnected code=…` 与随后的 `已重新进入语音频道，继续播放。`；若短时间内同一条重连记录反复出现，先查宿主机出网质量，而不是继续加重连。
+
+### 106.5 回滚
+
+- 退回 `sticker-library-1`：无迁移、无数据库改动、无后台与前端改动；旧版只是不再自愈，掉线仍会静默停住。
+- 只调门限不需要换门牌：改 `src/node/music/health.ts` 的 `VOICE_HEALTH` 即可，`test/music.health.test.ts` 随常量走。
