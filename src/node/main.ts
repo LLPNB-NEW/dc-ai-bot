@@ -48,7 +48,7 @@ import { createAchievementService, type AchievementService } from './achievement
 import { AchievementStore } from '../workers/db/achievement-store';
 import { createChannelClient } from '../workers/gateway/channel-rest';
 import { getGuildMember, grantGuildRole, listGuildRoles, removeGuildRole } from '../workers/discord/role-rest';
-import { publishClaimPanel } from '../workers/discord/claim-panel';
+import { publishClaimMessage } from '../workers/discord/claim-panel';
 import { syncDiscordCommands } from './discord/register-commands';
 import { resolveQqCredentials, type QqCredentials } from './qq/credentials';
 import { createQqGateway, type QqGateway } from './qq';
@@ -316,25 +316,28 @@ function createRequestHandlers(
     music: music ?? undefined,
     // 成就 / 雪花：后台 CRUD 与聊天工具共用同一个 AchievementPort
     achievements: achievements ?? undefined,
-    // 领取面板发布：一条常驻消息列该服全部上架的领取配置；记住消息 id，下次发布就是编辑同一条
-    publishClaimPanel:
+    // 领取消息发布：一条领取配置一条常驻消息；记住消息 id，下次发布就是编辑同一条
+    publishClaimMessage:
       achievements === null
         ? undefined
-        : async (guildId) => {
-            const [panel, claims] = await Promise.all([
-              achievements.getClaimPanel(guildId),
-              achievements.listClaims(guildId),
-            ]);
-            if (panel === null || panel.channelId === '') throw new Error('先在后台给常驻消息填一个频道。');
-            const copy = { title: panel.title, description: panel.description, footer: panel.footer };
-            const result = await publishClaimPanel(
+        : async (guildId, claimId) => {
+            const claims = await achievements.listClaims(guildId, true);
+            const claim = claims.find((candidate) => candidate.id === claimId) ?? null;
+            if (claim === null) throw new Error('找不到这条领取配置。');
+            if (claim.panelChannelId === '') throw new Error('先在后台给这条领取配置填一个频道。');
+            const copy = {
+              title: claim.panelTitle,
+              description: claim.panelDescription,
+              footer: claim.panelFooter,
+            };
+            const result = await publishClaimMessage(
               { botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch },
-              panel.channelId,
-              claims,
+              claim.panelChannelId,
+              claim,
               copy,
-              panel.messageId,
+              claim.panelMessageId,
             );
-            await achievements.saveClaimPanel(guildId, panel, result.messageId);
+            await achievements.recordClaimMessage(guildId, claim.id, result.messageId);
             return result;
           },
     // §62：后台删单条短期记忆时，先把 Discord 里那条删掉；没配 token 时它自己回一句原因

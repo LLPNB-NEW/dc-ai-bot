@@ -26,8 +26,6 @@ import {
   type ObservedMessage,
   type RoleClaim,
   type RoleClaimInput,
-  type RoleClaimPanel,
-  type RoleClaimPanelInput,
   type RoleGrant,
   type ShopItem,
   type ShopItemInput,
@@ -41,7 +39,7 @@ import {
 } from '../../core/achievements/conditions';
 import { checkInReward, computeCheckIn, safeTimeZone } from '../../core/achievements/checkin';
 import { normalizePanelConfig } from '../../core/achievements/panel';
-import { claimBlockedReason, normalizeClaimPanelInput, normalizeRoleClaimInput } from '../../core/achievements/claim';
+import { claimBlockedReason, normalizeRoleClaimInput } from '../../core/achievements/claim';
 import { gachaKindLabel, planGachaRoll } from '../../core/achievements/gacha';
 import {
   AchievementStore,
@@ -688,20 +686,30 @@ export class AchievementService implements AchievementPort {
     const claimId = id.trim();
     const existing = claimId === '' ? null : await this.#store.findClaim(guildId, claimId);
     if (claimId !== '' && existing === null) throw new Error('找不到这条领取配置。');
+    if (normalized.panelChannelId !== '' && !isSnowflake(normalized.panelChannelId)) {
+      throw new Error('频道 ID 看起来不对。');
+    }
     const conflict = await this.#store.findClaimByRole(guildId, normalized.roleId);
     if (conflict !== null && conflict.id !== (existing?.id ?? '')) {
       throw new Error('这个身份组已经有一条领取配置了。');
     }
+    // 换了频道旧消息就不在这条配置的频道里了：清掉消息 id，下次发布重新建。
+    const keepsMessage = existing !== null && existing.panelChannelId === normalized.panelChannelId;
     const claim: RoleClaim = {
       id: existing?.id ?? this.#id('claim'),
       guildId,
       ...normalized,
       grantedCount: existing?.grantedCount ?? 0,
       pendingCount: existing?.pendingCount ?? 0,
+      panelMessageId: keepsMessage ? existing.panelMessageId : '',
     };
     try {
       if (existing === null) await this.#store.insertClaim(claim, this.#nowText());
-      else await this.#store.updateClaim(claim);
+      else {
+        await this.#store.updateClaim(claim);
+        // updateClaim 不碰消息 id（发布可能正并发写回），换频道时单独清一次。
+        if (!keepsMessage) await this.#store.updateClaimMessage(guildId, claim.id, '');
+      }
     } catch (error) {
       const raced = await this.#store.findClaimByRole(guildId, normalized.roleId);
       if (raced !== null && raced.id !== claim.id) throw new Error('这个身份组已经有一条领取配置了。');
@@ -835,32 +843,13 @@ export class AchievementService implements AchievementPort {
     return this.#store.listClaimRecords(guildId, claimId.trim(), clampInt(limit, 1, 200, 100));
   }
 
-  async getClaimPanel(guildId: string): Promise<RoleClaimPanel | null> {
-    return this.#store.readClaimPanel(guildId);
-  }
-
-  async saveClaimPanel(guildId: string, input: RoleClaimPanelInput, messageId?: string): Promise<RoleClaimPanel> {
-    const normalized = normalizeClaimPanelInput(input);
-    if (normalized.channelId !== '' && !isSnowflake(normalized.channelId)) throw new Error('频道 ID 看起来不对。');
-    const existing = await this.#store.readClaimPanel(guildId);
-    const keepsMessage = existing !== null && existing.channelId === normalized.channelId;
-    const panel: RoleClaimPanel = {
-      guildId,
-      ...normalized,
-      messageId:
-        messageId !== undefined
-          ? messageId.trim().slice(0, 32)
-          : keepsMessage
-            ? existing.messageId
-            : '',
-      updatedAt: this.#nowText(),
-    };
-    await this.#store.upsertClaimPanel(panel);
-    this.#log(
-      'info',
-      '[achievements] 常驻领取消息设置已保存 guild=' + guildId + ' channel=' + (panel.channelId === '' ? '未填' : panel.channelId) + ' message=' + (panel.messageId === '' ? '无' : panel.messageId),
-    );
-    return panel;
+  async recordClaimMessage(guildId: string, claimId: string, messageId: string): Promise<void> {
+    const claim = await this.#store.findClaim(guildId, claimId.trim());
+    if (claim === null) throw new Error('找不到这条领取配置。');
+    const id = messageId.trim().slice(0, 32);
+    if (claim.panelMessageId === id) return;
+    await this.#store.updateClaimMessage(guildId, claim.id, id);
+    this.#log('info', '[achievements] 常驻领取消息已记录 guild=' + guildId + ' claim=' + claim.id + ' message=' + (id === '' ? '无' : id));
   }
 
   async listUsers(guildId: string, query: string, limit: number): Promise<AchievementUserSummary[]> {

@@ -152,20 +152,10 @@ function claimOf(body: Record<string, unknown>): RoleClaimInput {
     durationDays: readNumber(body, 'durationDays'),
     enabled: readBool(body, 'enabled', true),
     sort: readNumber(body, 'sort'),
-  };
-}
-
-function claimPanelOf(body: Record<string, unknown>): {
-  channelId: string;
-  title: string;
-  description: string;
-  footer: string;
-} {
-  return {
-    channelId: readText(body, 'channelId'),
-    title: readText(body, 'title'),
-    description: readText(body, 'description'),
-    footer: readText(body, 'footer'),
+    panelChannelId: readText(body, 'panelChannelId'),
+    panelTitle: readText(body, 'panelTitle'),
+    panelDescription: readText(body, 'panelDescription'),
+    panelFooter: readText(body, 'panelFooter'),
   };
 }
 
@@ -178,7 +168,7 @@ function failure(c: Context, error: unknown): Response {
 export function registerAchievementRoutes(
   app: Hono,
   achievements: AchievementPort | undefined,
-  publishClaimPanel?: (guildId: string) => Promise<{ messageId: string; edited: boolean }>,
+  publishClaimMessage?: (guildId: string, claimId: string) => Promise<{ messageId: string; edited: boolean }>,
 ): void {
   app.get('/api/achievements', async (c) => {
     if (achievements === undefined) return unavailable(c);
@@ -349,36 +339,17 @@ export function registerAchievementRoutes(
     return c.json({ ok: true, claims: await achievements.listClaims(guildId, includeDisabled) });
   });
 
-  app.get('/api/achievements/claims/panel', async (c) => {
+  // 一条配置一条常驻消息：点一次发布新建消息，之后就是编辑那一条
+  app.post('/api/achievements/claims/:id/publish', async (c) => {
     if (achievements === undefined) return unavailable(c);
-    const guildId = readGuildId(c);
-    if (guildId === '') return badRequest(c);
-    return c.json({ ok: true, panel: await achievements.getClaimPanel(guildId) });
-  });
-
-  app.put('/api/achievements/claims/panel', async (c) => {
-    if (achievements === undefined) return unavailable(c);
+    if (publishClaimMessage === undefined) return c.json({ error: 'CLAIM_PANEL_UNAVAILABLE' }, 501);
     const body = await readBody(c);
     if (body === null) return badRequest(c);
     const guildId = readGuildId(c, body);
-    if (guildId === '') return badRequest(c);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
     try {
-      return c.json({ ok: true, panel: await achievements.saveClaimPanel(guildId, claimPanelOf(body)) });
-    } catch (error) {
-      return failure(c, error);
-    }
-  });
-
-  // 发布/更新常驻消息：Node 端会记住消息 id，下次点发布就是编辑同一条
-  app.post('/api/achievements/claims/publish', async (c) => {
-    if (achievements === undefined) return unavailable(c);
-    if (publishClaimPanel === undefined) return c.json({ error: 'CLAIM_PANEL_UNAVAILABLE' }, 501);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
-    const guildId = readGuildId(c, body);
-    if (guildId === '') return badRequest(c);
-    try {
-      const result = await publishClaimPanel(guildId);
+      const result = await publishClaimMessage(guildId, id);
       return c.json({ ok: true, messageId: result.messageId, edited: result.edited });
     } catch (error) {
       return failure(c, error);

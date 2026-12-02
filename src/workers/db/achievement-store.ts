@@ -13,7 +13,6 @@ import {
   type GachaItem,
   type LedgerEntry,
   type RoleClaim,
-  type RoleClaimPanel,
   type RoleGrant,
   type RoleGrantSource,
   type RoleGrantStatus,
@@ -164,6 +163,11 @@ interface RoleClaimRow {
   created_at: string;
   granted_count: number;
   pending_count: number;
+  panel_channel_id: string;
+  panel_message_id: string;
+  panel_title: string;
+  panel_description: string;
+  panel_footer: string;
 }
 
 function int(value: unknown): number {
@@ -333,28 +337,6 @@ const CLAIM_SELECT = `SELECT c.*,
     WHERE g.guild_id = c.guild_id AND g.source = 'claim' AND g.source_id = c.id AND g.status = 'pending') AS pending_count
 FROM role_claims c`;
 
-interface ClaimPanelRow {
-  guild_id: string;
-  channel_id: string;
-  message_id: string;
-  title: string;
-  description: string;
-  footer: string;
-  updated_at: string;
-}
-
-function toClaimPanel(row: ClaimPanelRow): RoleClaimPanel {
-  return {
-    guildId: row.guild_id,
-    channelId: row.channel_id,
-    messageId: row.message_id,
-    title: row.title,
-    description: row.description,
-    footer: row.footer,
-    updatedAt: row.updated_at,
-  };
-}
-
 function toRoleClaim(row: RoleClaimRow): RoleClaim {
   return {
     id: row.id,
@@ -371,6 +353,11 @@ function toRoleClaim(row: RoleClaimRow): RoleClaim {
     sort: int(row.sort),
     grantedCount: int(row.granted_count),
     pendingCount: int(row.pending_count),
+    panelChannelId: row.panel_channel_id ?? '',
+    panelMessageId: row.panel_message_id ?? '',
+    panelTitle: row.panel_title ?? '',
+    panelDescription: row.panel_description ?? '',
+    panelFooter: row.panel_footer ?? '',
   };
 }
 
@@ -956,8 +943,9 @@ export class AchievementStore {
     await this.#db
       .prepare(
         `INSERT INTO role_claims
-           (id, guild_id, role_id, label, description, condition_type, condition_key, condition_value, capacity, duration_days, enabled, sort, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, guild_id, role_id, label, description, condition_type, condition_key, condition_value, capacity, duration_days, enabled, sort, created_at,
+            panel_channel_id, panel_message_id, panel_title, panel_description, panel_footer)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         claim.id,
@@ -973,6 +961,11 @@ export class AchievementStore {
         claim.enabled ? 1 : 0,
         claim.sort,
         createdAt,
+        claim.panelChannelId,
+        claim.panelMessageId,
+        claim.panelTitle,
+        claim.panelDescription,
+        claim.panelFooter,
       )
       .run();
   }
@@ -982,7 +975,8 @@ export class AchievementStore {
       .prepare(
         `UPDATE role_claims SET
            role_id = ?, label = ?, description = ?, condition_type = ?, condition_key = ?, condition_value = ?,
-           capacity = ?, duration_days = ?, enabled = ?, sort = ?
+           capacity = ?, duration_days = ?, enabled = ?, sort = ?,
+           panel_channel_id = ?, panel_title = ?, panel_description = ?, panel_footer = ?
          WHERE id = ? AND guild_id = ?`,
       )
       .bind(
@@ -996,6 +990,10 @@ export class AchievementStore {
         claim.durationDays,
         claim.enabled ? 1 : 0,
         claim.sort,
+        claim.panelChannelId,
+        claim.panelTitle,
+        claim.panelDescription,
+        claim.panelFooter,
         claim.id,
         claim.guildId,
       )
@@ -1006,29 +1004,11 @@ export class AchievementStore {
     await this.#db.prepare('DELETE FROM role_claims WHERE guild_id = ? AND id = ?').bind(guildId, id).run();
   }
 
-  async readClaimPanel(guildId: string): Promise<RoleClaimPanel | null> {
-    const row = await this.#db
-      .prepare('SELECT * FROM role_claim_panels WHERE guild_id = ?')
-      .bind(guildId)
-      .first<ClaimPanelRow>();
-    return row === null ? null : toClaimPanel(row);
-  }
-
-  async upsertClaimPanel(panel: RoleClaimPanel): Promise<void> {
+  /** 发布成功后只改消息 id；换频道时由服务层传空串，下次发布会重新建消息。 */
+  async updateClaimMessage(guildId: string, id: string, messageId: string): Promise<void> {
     await this.#db
-      .prepare(
-        `INSERT INTO role_claim_panels
-           (guild_id, channel_id, message_id, title, description, footer, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (guild_id) DO UPDATE SET
-           channel_id = excluded.channel_id,
-           message_id = excluded.message_id,
-           title = excluded.title,
-           description = excluded.description,
-           footer = excluded.footer,
-           updated_at = excluded.updated_at`,
-      )
-      .bind(panel.guildId, panel.channelId, panel.messageId, panel.title, panel.description, panel.footer, panel.updatedAt)
+      .prepare('UPDATE role_claims SET panel_message_id = ? WHERE guild_id = ? AND id = ?')
+      .bind(messageId, guildId, id)
       .run();
   }
 

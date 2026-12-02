@@ -614,6 +614,11 @@ describe('成就与雪花命令', () => {
     sort: 0,
     grantedCount: 1,
     pendingCount: 0,
+    panelChannelId: '',
+    panelMessageId: '',
+    panelTitle: '',
+    panelDescription: '',
+    panelFooter: '',
   };
 
   function fakePort(calls: string[]): AchievementPort {

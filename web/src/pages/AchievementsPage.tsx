@@ -25,17 +25,15 @@ import {
   fetchAchievementOverview,
   fetchAchievementUser,
   fetchDiscordRoles,
-  fetchRoleClaimPanel,
   fetchRoleClaimRecords,
   fetchRoleClaims,
   grantAchievementToUser,
   grantUserRole,
-  publishRoleClaimPanel,
+  publishRoleClaim,
   retryRoleGrant,
   revokeRoleClaimGrant,
   revokeUserRole,
   saveAchievementConfig,
-  saveRoleClaimPanel,
   searchAchievementUsers,
   updateAchievement,
   updateGachaItem,
@@ -58,7 +56,6 @@ import {
   type RoleClaim,
   type RoleClaimConditionType,
   type RoleClaimInput,
-  type RoleClaimPanel,
   type ShopItem,
 } from '../api';
 
@@ -171,6 +168,10 @@ interface RoleClaimDraft {
   roleId: string;
   label: string;
   description: string;
+  panelChannelId: string;
+  panelTitle: string;
+  panelDescription: string;
+  panelFooter: string;
   conditionType: RoleClaimConditionType;
   conditionKey: string;
   conditionValue: string;
@@ -178,26 +179,6 @@ interface RoleClaimDraft {
   durationDays: string;
   enabled: boolean;
   sort: string;
-}
-
-interface ClaimPanelDraft {
-  channelId: string;
-  title: string;
-  description: string;
-  footer: string;
-}
-
-function emptyClaimPanelDraft(): ClaimPanelDraft {
-  return { channelId: '', title: '', description: '', footer: '' };
-}
-
-function claimPanelToDraft(panel: RoleClaimPanel): ClaimPanelDraft {
-  return {
-    channelId: panel.channelId,
-    title: panel.title,
-    description: panel.description,
-    footer: panel.footer,
-  };
 }
 
 function readStoredGuildId(): string {
@@ -394,9 +375,6 @@ export default function AchievementsPage() {
   const [expandedClaimId, setExpandedClaimId] = useState('');
   const [claimRecords, setClaimRecords] = useState<AchievementRoleGrant[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
-  const [claimPanelDraft, setClaimPanelDraft] = useState<ClaimPanelDraft>(emptyClaimPanelDraft);
-  const [claimPanelMessageId, setClaimPanelMessageId] = useState('');
-  const [claimPanelError, setClaimPanelError] = useState('');
 
   const load = useCallback(async (target: string): Promise<AchievementOverview | null> => {
     setLoading(true);
@@ -421,16 +399,6 @@ export default function AchievementsPage() {
         // 领取路由单独兜底：这一块读不到不该把别的分区一起判死。
         setClaims([]);
         setClaimsError('读取领取配置失败：' + describeError(claimError));
-      }
-      try {
-        const panel = await fetchRoleClaimPanel(target);
-        setClaimPanelDraft(panel === null ? emptyClaimPanelDraft() : claimPanelToDraft(panel));
-        setClaimPanelMessageId(panel === null ? '' : panel.messageId);
-        setClaimPanelError('');
-      } catch (panelError) {
-        setClaimPanelDraft(emptyClaimPanelDraft());
-        setClaimPanelMessageId('');
-        setClaimPanelError('读取常驻消息配置失败：' + describeError(panelError));
       }
       return next;
     } catch (loadError) {
@@ -1091,16 +1059,16 @@ export default function AchievementsPage() {
     setClaimDraft((previous) => (previous === null ? null : { ...previous, ...patch }));
   }
 
-  function updateClaimPanelDraft(patch: Partial<ClaimPanelDraft>): void {
-    setClaimPanelDraft((previous) => ({ ...previous, ...patch }));
-  }
-
   function startCreateClaim(): void {
     setClaimDraft({
       id: null,
       roleId: '',
       label: '',
       description: '',
+      panelChannelId: '',
+      panelTitle: '',
+      panelDescription: '',
+      panelFooter: '',
       conditionType: 'none',
       conditionKey: '',
       conditionValue: '0',
@@ -1119,6 +1087,10 @@ export default function AchievementsPage() {
       roleId: claim.roleId,
       label: claim.label,
       description: claim.description,
+      panelChannelId: claim.panelChannelId,
+      panelTitle: claim.panelTitle,
+      panelDescription: claim.panelDescription,
+      panelFooter: claim.panelFooter,
       conditionType: claim.conditionType,
       conditionKey: claim.conditionKey,
       conditionValue: String(claim.conditionValue),
@@ -1155,6 +1127,10 @@ export default function AchievementsPage() {
           roleId,
           label,
           description: draft.description.trim(),
+          panelChannelId: draft.panelChannelId.trim(),
+          panelTitle: draft.panelTitle.trim(),
+          panelDescription: draft.panelDescription.trim(),
+          panelFooter: draft.panelFooter.trim(),
           conditionType: draft.conditionType,
           conditionKey: draft.conditionType === 'has_role' ? conditionKey : '',
           conditionValue:
@@ -1244,33 +1220,19 @@ export default function AchievementsPage() {
     );
   }
 
-  async function handleSaveClaimPanel(): Promise<void> {
-    const target = guildId.trim();
-    if (target === '') {
-      setError('先填服务器 ID');
+  async function handlePublishClaim(): Promise<void> {
+    const draft = claimDraft;
+    if (draft === null) return;
+    const claimId = draft.id;
+    if (claimId === null) {
+      setError('先保存这条配置，再发布常驻消息。');
       return;
     }
-    await runWrite(
-      'claim:panel-save',
-      async () => {
-        const channelId = claimPanelDraft.channelId.trim();
-        if (channelId === '') throw new Error('频道 ID 不能为空，常驻消息要发到这个频道');
-        const panel = await saveRoleClaimPanel(target, {
-          channelId,
-          title: claimPanelDraft.title.trim(),
-          description: claimPanelDraft.description.trim(),
-          footer: claimPanelDraft.footer.trim(),
-        });
-        setClaimPanelDraft(claimPanelToDraft(panel));
-        setClaimPanelMessageId(panel.messageId);
-        setClaimPanelError('');
-        return '常驻消息文案已保存。';
-      },
-      async () => {},
-    );
-  }
-
-  async function handlePublishClaimPanel(): Promise<void> {
+    const savedClaim = claims.find((claim) => claim.id === claimId) ?? null;
+    if (savedClaim !== null && savedClaim.panelChannelId === '') {
+      setError('这条配置还没有频道 ID：先填频道 ID 并保存，再发布常驻消息。');
+      return;
+    }
     const target = guildId.trim();
     if (target === '') {
       setError('先填服务器 ID');
@@ -1280,9 +1242,13 @@ export default function AchievementsPage() {
       'claim:panel-publish',
       async () => {
         try {
-          const result = await publishRoleClaimPanel(target);
-          setClaimPanelMessageId(result.messageId);
-          setClaimPanelError('');
+          const result = await publishRoleClaim(target, claimId);
+          // 就地回填这条的消息 ID：不整页 load，免得冲掉别处正在编辑的草稿。
+          setClaims((previous) =>
+            previous.map((claim) =>
+              claim.id === claimId ? { ...claim, panelMessageId: result.messageId } : claim,
+            ),
+          );
           return result.edited ? '已更新常驻领取消息。' : '已发布新的常驻领取消息。';
         } catch (publishError) {
           if (
@@ -1300,6 +1266,9 @@ export default function AchievementsPage() {
 
   const data = overview;
   const locked = busy !== '';
+  const editingClaimId = claimDraft === null ? null : claimDraft.id;
+  const editingClaim =
+    editingClaimId === null ? null : (claims.find((claim) => claim.id === editingClaimId) ?? null);
 
   return (
     <div className="page achievements">
@@ -2173,78 +2142,6 @@ export default function AchievementsPage() {
             <>
               <section className="card">
                 <div className="backup-head">
-                  <h2>常驻领取消息</h2>
-                  <span className={claimPanelMessageId === '' ? 'badge' : 'badge ok-badge'}>
-                    {claimPanelMessageId === '' ? '未发布' : '已发布'}
-                  </span>
-                </div>
-                <p className="hint">
-                  领取面板只发这一条常驻消息：先「保存文案」，再点「发布 / 更新常驻消息」，之后每次发布改的都是同一条。标题、正文、页脚留空就用内置默认（标题「领取身份组」、内置说明、无页脚）。
-                </p>
-                {claimPanelError === '' ? null : <p className="error">{claimPanelError}</p>}
-                <div className="row achievement-form">
-                  <label className="field">
-                    <span>频道 ID</span>
-                    <input
-                      value={claimPanelDraft.channelId}
-                      disabled={locked}
-                      placeholder="例如 123456789012345678"
-                      onChange={(event) => updateClaimPanelDraft({ channelId: event.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>标题（留空 = 领取身份组）</span>
-                    <input
-                      value={claimPanelDraft.title}
-                      disabled={locked}
-                      placeholder="领取身份组"
-                      onChange={(event) => updateClaimPanelDraft({ title: event.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>页脚（留空 = 不显示）</span>
-                    <input
-                      value={claimPanelDraft.footer}
-                      disabled={locked}
-                      placeholder="例如 达标后自己来领"
-                      onChange={(event) => updateClaimPanelDraft({ footer: event.target.value })}
-                    />
-                  </label>
-                </div>
-                <label className="field">
-                  <span>正文（留空 = 内置说明）</span>
-                  <textarea
-                    rows={3}
-                    value={claimPanelDraft.description}
-                    disabled={locked}
-                    onChange={(event) => updateClaimPanelDraft({ description: event.target.value })}
-                  />
-                </label>
-                <div className="actions achievement-actions">
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={locked}
-                    onClick={() => void handleSaveClaimPanel()}
-                  >
-                    保存文案
-                  </button>
-                  <button
-                    type="button"
-                    className="small"
-                    disabled={locked}
-                    onClick={() => void handlePublishClaimPanel()}
-                  >
-                    发布 / 更新常驻消息
-                  </button>
-                  <span className="hint">
-                    {claimPanelMessageId === '' ? '还没有发布过常驻消息。' : '当前消息 ID：' + claimPanelMessageId}
-                  </span>
-                </div>
-              </section>
-
-              <section className="card">
-                <div className="backup-head">
                   <h2>身份组领取</h2>
                   <span className="badge">{claims.length} 个领取项</span>
                 </div>
@@ -2279,6 +2176,9 @@ export default function AchievementsPage() {
                             {claim.durationDays > 0 ? '限时 ' + String(claim.durationDays) + ' 天' : '永久'}
                           </span>
                           <span className="badge">排序 {claim.sort}</span>
+                          <span className={claim.panelMessageId === '' ? 'badge' : 'badge ok-badge'}>
+                            {claim.panelMessageId === '' ? '常驻消息：未发布' : '常驻消息：已发布'}
+                          </span>
                         </div>
                         <p className="achievement-meta">身份组 {claim.roleId === '' ? '（未填）' : claim.roleId}</p>
                         <p className="achievement-meta">
@@ -2503,6 +2403,69 @@ export default function AchievementsPage() {
                     />
                     <span>在面板里开放领取</span>
                   </label>
+                  <h3>常驻领取消息</h3>
+                  <p className="hint">
+                    每条领取项各自发一条常驻消息：先保存本页配置，再点「发布 / 更新常驻消息」，之后每次发布改的都是同一条。
+                  </p>
+                  <div className="row achievement-form">
+                    <label className="field">
+                      <span>频道 ID（发布前必填）</span>
+                      <input
+                        value={claimDraft.panelChannelId}
+                        disabled={locked}
+                        maxLength={64}
+                        placeholder="例如 123456789012345678"
+                        onChange={(event) => updateClaimDraft({ panelChannelId: event.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>标题（留空 = 用身份组名）</span>
+                      <input
+                        value={claimDraft.panelTitle}
+                        disabled={locked}
+                        maxLength={100}
+                        placeholder="例如 活跃成员专享"
+                        onChange={(event) => updateClaimDraft({ panelTitle: event.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>页脚（留空 = 不显示）</span>
+                      <input
+                        value={claimDraft.panelFooter}
+                        disabled={locked}
+                        maxLength={200}
+                        placeholder="例如 达标后自己来领"
+                        onChange={(event) => updateClaimDraft({ panelFooter: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="field">
+                    <span>正文（留空 = 条件与名额自动生成）</span>
+                    <textarea
+                      rows={3}
+                      value={claimDraft.panelDescription}
+                      disabled={locked}
+                      maxLength={2000}
+                      onChange={(event) => updateClaimDraft({ panelDescription: event.target.value })}
+                    />
+                  </label>
+                  <div className="actions achievement-actions">
+                    <button
+                      type="button"
+                      className="small"
+                      disabled={locked || claimDraft.id === null}
+                      onClick={() => void handlePublishClaim()}
+                    >
+                      发布 / 更新常驻消息
+                    </button>
+                    <span className="hint">
+                      {claimDraft.id === null
+                        ? '先保存这条配置，再发布常驻消息。'
+                        : editingClaim === null || editingClaim.panelMessageId === ''
+                          ? '当前消息 ID：还没发布。'
+                          : '当前消息 ID：' + editingClaim.panelMessageId}
+                    </span>
+                  </div>
                   <div className="actions achievement-actions">
                     <button
                       type="button"

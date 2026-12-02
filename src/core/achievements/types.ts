@@ -233,6 +233,13 @@ export interface RoleClaim {
   grantedCount: number;
   /** 正在发放（pending）份数，同样占名额，只读。 */
   pendingCount: number;
+  /** 这条领取配置自己的常驻消息频道；空串 = 还没配。 */
+  panelChannelId: string;
+  /** 上次发布出来的消息 id；空串 = 还没发过，换频道时清空。 */
+  panelMessageId: string;
+  panelTitle: string;
+  panelDescription: string;
+  panelFooter: string;
 }
 
 export interface RoleClaimInput {
@@ -246,25 +253,11 @@ export interface RoleClaimInput {
   durationDays: number;
   enabled: boolean;
   sort: number;
-}
-
-/** 频道里那条常驻领取消息的设置：文案留空表示用内置默认。 */
-export interface RoleClaimPanel {
-  guildId: string;
-  channelId: string;
-  /** 上次发布出来的消息 id；换频道后由服务层清空。 */
-  messageId: string;
-  title: string;
-  description: string;
-  footer: string;
-  updatedAt: string;
-}
-
-export interface RoleClaimPanelInput {
-  channelId: string;
-  title: string;
-  description: string;
-  footer: string;
+  /** 常驻消息的频道与文案；文案留空表示用内置默认，消息 id 由发布后回写。 */
+  panelChannelId: string;
+  panelTitle: string;
+  panelDescription: string;
+  panelFooter: string;
 }
 
 export interface AchievementUnlock {
@@ -402,9 +395,8 @@ export interface AchievementPort {
   claimRole(guildId: string, userId: string, claimId: string, displayName?: string): Promise<AchievementOutcome>;
   dropClaim(guildId: string, userId: string, claimId: string): Promise<AchievementOutcome>;
   listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]>;
-  getClaimPanel(guildId: string): Promise<RoleClaimPanel | null>;
-  /** messageId 省略时保留库里的消息 id；传空串表示下一次发布重新建消息。 */
-  saveClaimPanel(guildId: string, input: RoleClaimPanelInput, messageId?: string): Promise<RoleClaimPanel>;
+  /** 发布成功后记下消息 id；传空串表示下次发布重新建消息。 */
+  recordClaimMessage(guildId: string, claimId: string, messageId: string): Promise<void>;
 
   expireRoles(): Promise<number>;
   observeMessage(message: ObservedMessage): Promise<void>;

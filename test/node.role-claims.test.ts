@@ -93,6 +93,10 @@ function input(overrides: Partial<RoleClaimInput> = {}): RoleClaimInput {
     durationDays: 0,
     enabled: true,
     sort: 0,
+    panelChannelId: '',
+    panelTitle: '',
+    panelDescription: '',
+    panelFooter: '',
     ...overrides,
   };
 }
@@ -337,37 +341,43 @@ describe('退还身份组', () => {
   });
 });
 
-describe('常驻领取消息', () => {
-  it('保存后读回，文案裁长，非法频道拒绝', async () => {
-    expect(await service.getClaimPanel(GUILD)).toBeNull();
-    const saved = await service.saveClaimPanel(GUILD, {
-      channelId: '1562164723854610453',
-      title: ' 来挑一个身份组 ',
-      description: 'x'.repeat(2100),
-      footer: ' 有事找管理员 ',
+describe('每条配置自己的常驻消息', () => {
+  it('文案保存时裁长，非法频道拒绝', async () => {
+    const saved = await createClaim({
+      panelChannelId: '1562164723854610453',
+      panelTitle: ' 来领猫娘 ',
+      panelDescription: 'x'.repeat(2100),
+      panelFooter: ' 有事找管理员 ',
     });
-    expect(saved.title).toBe('来挑一个身份组');
-    expect(saved.description).toHaveLength(2000);
-    expect(saved.footer).toBe('有事找管理员');
-    expect(saved.messageId).toBe('');
-    expect(await service.getClaimPanel(GUILD)).toEqual(saved);
-    await expect(
-      service.saveClaimPanel(GUILD, { channelId: 'not-a-channel', title: '', description: '', footer: '' }),
-    ).rejects.toThrow('频道 ID 看起来不对。');
+    expect(saved.panelTitle).toBe('来领猫娘');
+    expect(saved.panelDescription).toHaveLength(2000);
+    expect(saved.panelFooter).toBe('有事找管理员');
+    expect(saved.panelMessageId).toBe('');
+    await expect(createClaim({ panelChannelId: 'not-a-channel' })).rejects.toThrow('频道 ID 看起来不对。');
   });
 
   it('同频道保存保留消息 id，换频道就清空等重发', async () => {
     const channel = '1562164723854610453';
-    await service.saveClaimPanel(GUILD, { channelId: channel, title: 'A', description: '', footer: '' }, 'msg-1');
-    const kept = await service.saveClaimPanel(GUILD, { channelId: channel, title: 'B', description: '', footer: '' });
-    expect(kept.messageId).toBe('msg-1');
-    const moved = await service.saveClaimPanel(GUILD, {
-      channelId: '1562164723854610454',
-      title: 'B',
-      description: '',
-      footer: '',
-    });
-    expect(moved.messageId).toBe('');
+    const saved = await createClaim({ panelChannelId: channel });
+    await service.recordClaimMessage(GUILD, saved.id, 'msg-1');
+    const kept = await service.saveClaim(GUILD, input({ panelChannelId: channel, panelTitle: 'B' }), saved.id);
+    expect(kept.panelMessageId).toBe('msg-1');
+    const moved = await service.saveClaim(
+      GUILD,
+      input({ panelChannelId: '1562164723854610454', panelTitle: 'B' }),
+      saved.id,
+    );
+    expect(moved.panelMessageId).toBe('');
+  });
+
+  it('recordClaimMessage 记住消息 id，配置不存在时报错', async () => {
+    const claim = await createClaim();
+    await service.recordClaimMessage(GUILD, claim.id, 'msg-7');
+    const claims = await service.listClaims(GUILD, true);
+    expect(claims[0]?.panelMessageId).toBe('msg-7');
+    await expect(service.recordClaimMessage(GUILD, 'claim-missing', 'msg-8')).rejects.toThrow(
+      '找不到这条领取配置。',
+    );
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * 「领取身份组」面板：列表 payload 与频道常驻消息（architecture §96）。
+ * 「领取身份组」面板：/xiaoxue 里的清单下拉，以及每条配置自己的常驻消息（architecture §102 / §104）。
  * 只负责长什么样、怎么把它发出去；能不能领仍由 handler 调 AchievementPort 判。
  */
 import { claimConditionLine, claimQuotaLine } from '../../core/achievements/claim';
@@ -26,7 +26,7 @@ export interface ClaimPanelPayload {
   components: PanelActionRow[];
 }
 
-/** 后台可编辑的文案；空串表示用内置默认（标题默认「领取身份组」，说明默认只列清单，页脚没有）。 */
+/** 后台可编辑的文案；空串表示用内置默认（标题回落身份组名，说明用一句内置介绍，页脚没有）。 */
 export interface ClaimPanelCopy {
   title: string;
   description: string;
@@ -92,18 +92,39 @@ export function claimSelectRows(claims: readonly RoleClaim[]): PanelActionRow[] 
   ];
 }
 
-export function claimPanelMessage(claims: readonly RoleClaim[], copy?: ClaimPanelCopy): ClaimPanelPayload {
-  return { embeds: [claimListEmbed(claims, copy)], components: claimSelectRows(claims) };
+const DEFAULT_CLAIM_MESSAGE = '点「领取」拿身份组，不想要了点「退还」，名额会放回去。';
+
+/** 一条消息只讲一个身份组：标题默认用它的名字，条件与名额放字段里，按钮绑这条配置。 */
+export function claimMessage(claim: RoleClaim, copy?: ClaimPanelCopy): ClaimPanelPayload {
+  const embed: PanelEmbed = {
+    title: clip(copy?.title ?? '', 100) || clip(claim.label, 100) || CLAIM_TITLE,
+    color: COLOR_INFO,
+    description: clip(copy?.description ?? '', 2000) || DEFAULT_CLAIM_MESSAGE,
+    fields: [
+      { name: '条件', value: clip(claimConditionLine(claim), 200), inline: true },
+      { name: '名额', value: clip(claimQuotaLine(claim), 200), inline: true },
+    ],
+  };
+  const footer = clip(copy?.footer ?? '', 200);
+  if (footer !== '') embed.footer = { text: footer };
+  const row: PanelActionRow = {
+    type: 1,
+    components: [
+      { type: 2, style: 3, label: '领取', custom_id: CLAIM_PREFIX + ':claim-pick:' + claim.id, emoji: { name: '🎫' } },
+      { type: 2, style: 2, label: '退还', custom_id: CLAIM_PREFIX + ':claim-drop:' + claim.id, emoji: { name: '↩️' } },
+    ],
+  };
+  return { embeds: [embed], components: [row] };
 }
 
 /**
- * 发或改一条常驻领取消息：给了 messageId 就 PATCH 那条，404 说明消息被删了，重发一条。
+ * 发或改一条单身份组常驻消息：给了 messageId 就 PATCH 那条，404 说明消息被删了，重发一条。
  * 返回最终消息 id 与是不是编辑（edited=false 表示这一次新建了消息）。不会 ping 任何人。
  */
-export async function publishClaimPanel(
+export async function publishClaimMessage(
   options: ChannelRestOptions,
   channelId: string,
-  claims: readonly RoleClaim[],
+  claim: RoleClaim,
   copy?: ClaimPanelCopy,
   messageId = '',
 ): Promise<{ messageId: string; edited: boolean }> {
@@ -111,7 +132,7 @@ export async function publishClaimPanel(
   const doFetch =
     options.fetch ??
     ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => globalThis.fetch(input, init));
-  const body = JSON.stringify({ ...claimPanelMessage(claims, copy), allowed_mentions: { parse: [] } });
+  const body = JSON.stringify({ ...claimMessage(claim, copy), allowed_mentions: { parse: [] } });
   const headers = {
     authorization: 'Bot ' + options.botToken.trim(),
     'content-type': 'application/json',

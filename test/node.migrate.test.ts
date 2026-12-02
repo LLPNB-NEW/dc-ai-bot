@@ -63,6 +63,7 @@ const EXPECTED_FILES = [
   '0051_music_playlists.sql',
   '0052_role_claims.sql',
   '0053_role_claim_panel.sql',
+  '0054_role_claim_messages.sql',
 ];
 
 const ROOT = mkdtempSync(join(tmpdir(), 'dc-ai-bot-migrate-'));
@@ -83,7 +84,7 @@ afterAll(() => {
 });
 
 describe('runMigrations', () => {
-  it('53 个迁移文件在一个空库上全部执行，第二次调用全部 skipped', async () => {
+  it('54 个迁移文件在一个空库上全部执行，第二次调用全部 skipped', async () => {
     const filePath = newDbPath();
     const first = await runMigrations(filePath, MIGRATIONS_DIR);
     expect(first.applied).toEqual(EXPECTED_FILES);

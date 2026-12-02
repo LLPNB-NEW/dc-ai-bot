@@ -10,7 +10,6 @@ import {
   type RoleClaim,
   type RoleClaimConditionType,
   type RoleClaimInput,
-  type RoleClaimPanelInput,
 } from './types';
 
 export const CLAIM_LABEL_MAX = 80;
@@ -54,16 +53,10 @@ export function normalizeRoleClaimInput(input: RoleClaimInput): RoleClaimInput {
     durationDays: clampInt(input.durationDays, 0, CLAIM_DURATION_MAX_DAYS),
     enabled: input.enabled === true,
     sort: clampInt(input.sort, -1_000_000, 1_000_000),
-  };
-}
-
-/** 常驻消息文案只裁长，默认值由渲染侧决定（空串 = 用内置文案）。 */
-export function normalizeClaimPanelInput(input: RoleClaimPanelInput): RoleClaimPanelInput {
-  return {
-    channelId: String(input.channelId ?? '').trim().slice(0, 32),
-    title: String(input.title ?? '').trim().slice(0, CLAIM_PANEL_TITLE_MAX),
-    description: String(input.description ?? '').trim().slice(0, CLAIM_PANEL_DESCRIPTION_MAX),
-    footer: String(input.footer ?? '').trim().slice(0, CLAIM_PANEL_FOOTER_MAX),
+    panelChannelId: String(input.panelChannelId ?? '').trim().slice(0, 32),
+    panelTitle: String(input.panelTitle ?? '').trim().slice(0, CLAIM_PANEL_TITLE_MAX),
+    panelDescription: String(input.panelDescription ?? '').trim().slice(0, CLAIM_PANEL_DESCRIPTION_MAX),
+    panelFooter: String(input.panelFooter ?? '').trim().slice(0, CLAIM_PANEL_FOOTER_MAX),
   };
 }
 
