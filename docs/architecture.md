@@ -7259,3 +7259,9 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 - 退回 `role-claims-5`：本次只新增 `0056` 一张表，旧代码一次都不读，留着无害；旧版不认 `stickers` 工具，模型若调用只会被当未知工具忽略；后台「表情库」整块回 501，页面其余部分照常。
 - 前端单独回滚只会让后台分区消失，服务端与库不受影响。
+
+### 105.9 线上预设（2026-12-03 已写入两层）
+
+- 预设不随仓库走：`global` 与频道 `1562164723854610453` 两层各追加一段 `name=表情库`、`role=system`、`placement=before`、`id=seg-stickers-1`、372 字的段落，原有 55 段逐字未变（写入后读回 `count=56`、`oldSame=true`）。新段排在数组末尾，因此是该层最后一条 `before` 段。
+- 段内容要点：能收图再用；被回复的消息是图/贴图/自定义表情/图片链接且对方说「抓表情」「收下这张」「存进表情库」时 `action=grab`（消息由系统取，不要自己编 id）；说「贴 xxx」「发一下 xxx」「来张 xxx」且是库里名字时 `action=send`、`query` 填名字；问「表情库有什么」用 `action=list`；只有管理员能加图，非管理员直说；工具返回的是真实结果，不许编名字或数量。
+- 退回：改动前两份整组 JSON 备份在部署用户家目录的 `prompts-backup-sticker-library-1.json`（299136 字节，600），按 `scope`/`scopeId` 整组 `PUT /api/prompts` 即可还原。预设每条消息现取（`src/core/chat/service.ts`），改完不用重启容器。

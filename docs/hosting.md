@@ -148,7 +148,7 @@ chmod 600 .env
 
 **成就与雪花是内置功能**，不需要环境变量；后台「成就」页顶部填服务器 ID 就能按 guild 配置。给身份组需要在 Discord 服务器设置里把 bot 的角色拖到目标角色之上，并授予「管理身份组」（Manage Roles）；bot 不能发放 `@everyone` 或高于自己最高角色的身份组，后台角色列表会把这类标成不可管理。玩家只需输入 `/xiaoxue`（仅自己可见），在面板里点「签到」「我的资料」「成就」「抽奖」「商店」「领身份组」；商店是先选商品、看详情、再确认购买，避免误扣雪花。聊天里可以让 bot 查雪花/成就/商店与签到，但不能替你抽奖或购买。面板总开关、标题、简介、页脚、按钮文字与顺序都在后台「成就」页的「成就面板」区调整（默认六个按钮，每行五个、折成两行）；关掉总开关后 `/xiaoxue` 只回一句管理员已关闭。期限身份组每 10 分钟清扫一次，进程停机期间不摘除。领取身份组在后台上架并配门槛/名额/期限后，玩家可在面板「领取」分区或频道里那条常驻领取消息里自助领、自助退（退还会释放名额）；同一条配置每人只能有一条有效领取，到期随同一套清扫摘除。契约与已知边界见 `docs/architecture.md` §97 与 §102。
 
-镜像已装 `ffmpeg`，`@discordjs/voice` 从 runner 的 `node_modules` 解析（构建时 external，不能内联原生 DAVE 模块）。语音网关 WebSocket 也必须经代理：compose 给 bot 注入的 `HTTPS_PROXY`/`HTTP_PROXY` 就是它用的地址，`src/node/music/ws-proxy.ts` 会让 `ws` 走同一个代理；不要删这两个变量。契约与已知边界见 `docs/architecture.md` §96。
+镜像已装 `ffmpeg`，`@discordjs/voice` 从 runner 的 `node_modules` 解析（构建时 external，不能内联原生 DAVE 模块）。语音网关 WebSocket 也必须经代理：compose 给 bot 注入的 `HTTPS_PROXY`/`HTTP_PROXY` 就是它用的地址，`src/node/music/ws-proxy.ts` 会让 `ws` 走同一个代理；不要删这两个变量。契约与已知边界见 `docs/architecture.md` §96。表情库也不需要环境变量：聊天里回复一张图说「抓表情」就入库，说「贴 名字」当附件发出来，后台「表情」页能改名与删除；加图限 ADMINISTRATOR / MANAGE_GUILD，单图 ≤ 512KB、每服 ≤ 300 张。判断规则同样写在预设的「表情库」段里，2026-12-03 已在 `global` 与频道 `1562164723854610453` 两层写入（备份与退回见 `docs/architecture.md` §105.9）。
 
 > ⚠️ **`KEY_ENCRYPTION_SECRET` 必须与 Cloudflare 上现用的值逐字节一致**
 >
