@@ -959,7 +959,8 @@ export type StickerSourceKind = 'attachment' | 'sticker' | 'emoji' | 'link';
 
 export interface StickerEntry {
   id: string;
-  guildId: string;
+  guildId: string; // 归属服务器：全局表情也只有一个归属
+  isGlobal: boolean; // true = 所有服务器可用，false = 仅本服
   name: string;
   description: string;
   sourceKind: StickerSourceKind;
@@ -985,6 +986,8 @@ function toStickerEntry(raw: unknown): StickerEntry | null {
   return {
     id,
     guildId: toNonEmptyString(source.guildId) ?? '',
+    // 老服务端没有这个字段，按「仅本服」兜底，别把缺省值渲染成全局。
+    isGlobal: source.isGlobal === true,
     name: toNonEmptyString(source.name) ?? '',
     description: toNonEmptyString(source.description) ?? '',
     sourceKind: toStickerSourceKind(source.sourceKind),
@@ -1023,6 +1026,25 @@ export async function renameSticker(
     'PATCH',
     '/api/stickers/' + encodeURIComponent(id),
     { guildId, name, description },
+  );
+  const sticker = toStickerEntry(result.sticker);
+  if (sticker === null) throw new Error('保存失败：服务端没有返回这条表情');
+  return sticker;
+}
+
+/**
+ * POST /api/stickers/:id/scope：一条表情要么只有本服能用，要么所有服务器都能用。
+ * 传目标状态而不是「切换」，失败重试时不会来回翻。
+ */
+export async function setStickerScope(
+  guildId: string,
+  id: string,
+  isGlobal: boolean,
+): Promise<StickerEntry> {
+  const result = await request<{ sticker?: unknown }>(
+    'POST',
+    '/api/stickers/' + encodeURIComponent(id) + '/scope',
+    { guildId, global: isGlobal },
   );
   const sticker = toStickerEntry(result.sticker);
   if (sticker === null) throw new Error('保存失败：服务端没有返回这条表情');
@@ -1103,17 +1125,30 @@ export function parseStickerUrlText(text: string): string[] {
   return urls;
 }
 
-/** POST /api/stickers/import：一次最多 STICKER_IMPORT_BATCH 条，调用方自己分批；回包缺数组时抛错。 */
-export async function importStickers(guildId: string, urls: string[]): Promise<StickerImportResult> {
-  const result = await request<unknown>('POST', '/api/stickers/import', { guildId: guildId.trim(), urls });
+/** POST /api/stickers/import：一次最多 STICKER_IMPORT_BATCH 条，调用方自己分批；global 为 true 时这批都标成所有服务器可用。 */
+export async function importStickers(
+  guildId: string,
+  urls: string[],
+  global = false,
+): Promise<StickerImportResult> {
+  const result = await request<unknown>('POST', '/api/stickers/import', {
+    guildId: guildId.trim(),
+    urls,
+    global,
+  });
   return toStickerImportResult(result, '导入表情失败：服务器返回的数据不完整');
 }
 
-/** POST /api/stickers/import-emojis：把 bot 已在的服务器里的自定义表情整批搬进库；limit 交给服务端夹到 1..1000。 */
-export async function importServerEmojis(guildId: string, limit: number): Promise<StickerImportResult> {
+/** POST /api/stickers/import-emojis：把 bot 已在的服务器里的自定义表情整批搬进库；limit 交给服务端夹到 1..1000，global 同上。 */
+export async function importServerEmojis(
+  guildId: string,
+  limit: number,
+  global = false,
+): Promise<StickerImportResult> {
   const result = await request<unknown>('POST', '/api/stickers/import-emojis', {
     guildId: guildId.trim(),
     limit,
+    global,
   });
   return toStickerImportResult(result, '导入本服表情失败：服务器返回的数据不完整');
 }

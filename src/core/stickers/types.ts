@@ -51,7 +51,10 @@ export const STICKER_MEDIA_TYPES: readonly string[] = [
 /** 库里的一条：不含字节，列表与工具描述都只用这个形状 */
 export interface StickerEntry {
   id: string;
+  /** 归属服务器：从哪台服抓的（全局表情也留着，额度按它算） */
   guildId: string;
+  /** 所有服务器都能贴：§110 起每条表情自己带这个开关 */
+  isGlobal: boolean;
   name: string;
   description: string;
   sourceKind: StickerSourceKind;
@@ -164,10 +167,28 @@ export interface StickerAdminPort {
   rename(guildId: string, id: string, input: StickerInput): Promise<StickerEntry>;
   remove(guildId: string, id: string): Promise<void>;
   read(guildId: string, id: string): Promise<{ entry: StickerEntry; data: Uint8Array } | null>;
-  /** 粘贴一批图片链接直接入库；按 STICKER_IMPORT_MAX 截断，命名同抓取（识图，失败回落文件名） */
-  importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
-  /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，命名同抓取（识图，失败回落表情名） */
-  importEmojis(guildId: string, limit: number, createdBy: string): Promise<StickerImportResult>;
+  /**
+   * 粘贴一批图片链接直接入库；按 STICKER_IMPORT_MAX 截断，命名同抓取（识图，失败回落文件名）。
+   * global 为 true 时这批都标成所有服务器可用（不传 = 仅本服）。
+   */
+  importUrls(
+    guildId: string,
+    urls: readonly string[],
+    createdBy: string,
+    global?: boolean,
+  ): Promise<StickerImportResult>;
+  /**
+   * 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，命名同抓取（识图，失败回落表情名）。
+   * global 为 true 时这批都标成所有服务器可用（不传 = 仅本服）。
+   */
+  importEmojis(
+    guildId: string,
+    limit: number,
+    createdBy: string,
+    global?: boolean,
+  ): Promise<StickerImportResult>;
+  /** 改共享范围：true = 所有服务器都能贴，false = 收回本服 */
+  setGlobal(guildId: string, id: string, isGlobal: boolean): Promise<StickerEntry>;
   /** 库里已有的表情重新识图命名：按 id 游标分批，cursor 空串从最早开始，只改名字 */
   recognize(guildId: string, cursor: string, limit: number): Promise<StickerRenameResult>;
 }

@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 43 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 44 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6885,6 +6885,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §108 | `sticker-library-4` | 2026-12-03 | 导入表情改为识图命名 |
 | §109 | `sticker-library-5` | 2026-12-03 | 已有表情重新识图 |
 | §109 | `sticker-library-6` | 2026-12-03 | 重新识图改为游标分页 |
+| §110 | `sticker-library-7` | 2026-12-03 | 表情可全服共享 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7414,7 +7415,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 测试：`test/node.stickers.test.ts` 的 §108 从三例变四例——「没配表情模型时名字回落表情名」（断言 `modelLookups > 0`，不再是 0）、「配了表情模型就用识图起的名字」（stub 的 `providers.test.chat` 回 `0 = 眯眼猫` 与 `1 = 挥手` 两行，断言入库名是模型给的），后两例（数量截断、同名补号）不变。
 - 验证：主配置 114 files / 2059 passed；Node 19 files / 226 passed + 2 skipped；门牌 `sticker-library-4`；无新迁移，总数仍 56。
 - 回滚：只把 `useVision` 改回 `false`（等同 `sticker-library-3`），无迁移、无数据变化。
-## 109. 已有表情重新识图（sticker-library-5 / sticker-library-6，2026-12-03）
+## 109. 已有表情重新识图（sticker-library-5 / sticker-library-6，2026-12-03；全服共享见 §110）
 
 `sticker-library-4` 只让**新导入**的表情走识图；之前按表情原名入库的那批（比如 `blobcat`、`wave`）名字还是原样，用户要「已经导入的可以重新认」。这一版在后台加一个按钮：把当前服务器库里的表情整批重新认一遍名字。
 
@@ -7476,3 +7477,65 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 代价：这是多一次往返的分页，不是并行提速——总耗时不变，只是每个请求都短。要真正提速得改模型批大小与并发，本版不做。
 
 验证：`test/node.stickers.test.ts` 17 passed（新增分页一例：5 张按每页 2 张连调 3 次，`processed` 为 2+2+1，`nextCursor` 最后为空串，模型恰被问 3 次）；`npm run typecheck` / `typecheck:web` exit 0；全量 114 files / 2059 passed 与 Node 19 files / 231 passed + 2 skipped；`npm run privacy:scan` 378 文件 0 命中。回滚 = `docker tag dc-ai-bot-bot:sticker-library-5 latest && docker compose up -d bot`：旧接口只收 `{ guildId }`，新版页面带着 `cursor`/`limit` 调它会回 200 并一次跑完整库——524 会回来，但数据不会写坏。
+
+## 110. 表情库：全服共享（sticker-library-7，2026-12-03）
+
+表情库最初是「一个服务器一个库」：`sticker_library.guild_id` 记归属，所有查询都只看本服。用户问「怎么让表情包在所有服务器上用」——这一版给每条表情加一个「所有服务器可用」开关，勾上的那张在任何服务器都能贴。
+
+### 110.1 需求与边界
+
+- 粒度是单张，不是整库：每条表情自己决定共享与否，默认只本服；聊天里抓的图也默认 `isGlobal: false`。
+- 任何服务器都能管理全局表情：后台只有一个口令，不做按服隔离——别的服打开「表情库」就能看见这条，也能改名、改备注、删除。
+- 收回共享后别的服务器立刻看不到：可见性每次都按 `(guild_id = ? OR is_global = 1)` 现算，没有缓存层。
+- 额度仍按归属服算：全局表情占原服务器的名额，不会让别的服凭空多出容量；重新识图也只处理本服名下的行。
+- 不做：把表情复制到别的服（一份数据多处副本）、按服 ACL、共享专属额度。
+
+### 110.2 数据与迁移
+
+- `migrations/0057_sticker_scope.sql`：`ALTER TABLE sticker_library ADD COLUMN is_global INTEGER NOT NULL DEFAULT 0`。
+- 局部唯一索引 `sticker_library_global_digest_idx ON sticker_library(sha256) WHERE is_global = 1`：同一张图全局只存一份；本服私有副本不参与这条索引。
+- 索引 `sticker_library_scope_idx ON sticker_library(is_global, created_at)`：按范围列库。
+- 迁移总数 57；老行默认 0，行为与 `sticker-library-6` 完全一致。
+
+### 110.3 契约
+
+- `StickerEntry.isGlobal: boolean`；`guildId` 仍是**归属**服务器，不是「可见服务器」。
+- `StickerAdminPort.setGlobal(guildId, id, isGlobal): Promise<StickerEntry>`。
+- `importUrls(guildId, urls, createdBy, global = false)` / `importEmojis(guildId, limit, createdBy, global = false)`：不传就是仅本服。
+- `POST /api/stickers/:id/scope`，body `{ guildId, global }`，回 `{ ok: true, sticker }`。`global` 必须显式给（`true` / `false`、字符串 `true` / `1`、非 0 数字都算真）；`guildId` 空 → 400 `BAD_REQUEST`；找不到或不在可见范围 → 404 `STICKER_NOT_FOUND`；运行时没装配 → 501 `STICKERS_UNAVAILABLE`。
+- 两条导入路由多了可选 `global`，回包形状不变。
+
+### 110.4 实现
+
+- 可见性收在仓储一层：`src/workers/db/sticker-store.ts` 里 `VISIBLE = "(guild_id = ? OR is_global = 1)"`，`list` / `findByName` / `search` / `findData` / `rename` / `remove` / `bumpSent` 全部拼它，服务层不重复判权。
+- 判重也按可见范围走：`findByDigest` 用 `sha256 = ? AND VISIBLE ORDER BY is_global ASC`，隔壁服已有全局同图时不再存一份，直接回「已经在库里」。
+- 找名字时 `ORDER BY is_global ASC`：本服同名优先，其次是共享的那张。
+- `count` 与 `listForRename` 故意不带 `VISIBLE`，只看 `guild_id = ?`——额度与重新识图的口径就是本服名下的行。
+- `setGlobal` 先按可见范围取行（所以能改别服共享来的全局行），再 `UPDATE sticker_library SET is_global = ? WHERE id = ?`，日志 `[stickers] 共享范围已改 guild=… id=… global=…`。
+- `describe` 多一句共享统计（`库里 N 张，其中 M 张所有服务器通用：…`），M = 0 时不出现；模型据此知道有几张能跨服贴。
+- `grab` 入库写 `isGlobal: false`：聊天里抓的图默认只给本服用，要共享得去后台点。
+
+### 110.5 规则
+
+- 共享不是复制：只有一行数据，改名、改备注、删除、使用次数对每个服同时生效。
+- 收回共享前先在别的服确认没人正用着：收回后那边的旧对话里再贴这张就会找不到。
+- 全局唯一索引只挡「同一张图再存成全局」，本服私有副本不受限。
+- 一条表情只能属于一个服务器（`guild_id` 不可改）；「换归属」不在本版范围。
+
+### 110.6 后台与路由
+
+- 后台表情库每条多一个范围徽标（`全局` / `仅本服`）与切换按钮（`改为全服可用` / `改为仅本服`），切换成功用回包整条替换，不整表重拉。
+- 两张导入卡片（链接导入、导入本服表情）各加「所有服务器可用」复选框，整批带 `global` 进请求，默认不勾。
+- 删除确认按范围分叉：全局那条提示「这条是所有服务器共用的，删掉后其它服务器也用不了了」。
+- 表情库路由共八条：§105.6 四条 + §107.5 `import` + §108.5 `import-emojis` + §109 的 `recognize` + 这条 `scope`。
+
+### 110.7 验证
+
+- 定向：`test/node.stickers.test.ts` 20 passed（§110 三例：标全局后隔壁服能看见、能贴、能改名且使用次数共享，收回后隔壁服立刻看不到，同图再导报「已经在库里」；`importUrls(..., true)` 整批全局且隔壁服重新识图只数本服行；`describe` 两态与 `setGlobal` 的两种报错）；`test/node.migrate.test.ts` 26 passed（`0057` 在列、标题「57 个迁移文件」）；`test/admin.crud.test.ts` 路由清单加 `POST /api/stickers/:id/scope`。
+- 全量：主配置 114 files / 2059 passed；Node 19 files / 234 passed + 2 skipped；`npm run typecheck`、`npm run typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-CLF4rHPo.js` 586.25 kB（gzip 159.13）+ `index-DGvGmigt.css` 31.83 kB；`npm run privacy:scan` 379 文件 0 命中。
+- 部署后真机：后台把一条表情切成全局，换个服务器 ID 打开表情库确认它在、能贴；再切回仅本服确认消失。
+
+### 110.8 回滚
+
+- 退回 `sticker-library-6`：旧构建不读 `is_global` 列，全局表情在别的服务器立刻不可见（数据还在，重新上线即恢复）；`POST /:id/scope` 在旧构建是 404，后台切换按钮会报错。
+- 迁移不回退：`0057` 只追加列与索引，不回改旧列；要彻底清掉得手工 `DROP INDEX` / 重建表，不属于常规回滚。

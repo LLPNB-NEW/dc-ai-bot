@@ -513,6 +513,81 @@ describe('§109 表情库：已有表情重新识图', () => {
   });
 });
 
+describe('§110 表情库：所有服务器可用', () => {
+  const GLOBAL_URL = 'https://cdn.discordapp.com/attachments/1/2/cat.png';
+
+  it('标成全局后别的服务器能看见、能贴、能改名，收回本服后立刻消失', async () => {
+    const stickers = await makeService();
+    const other = 'guild-2';
+    await stickers.execute(GUILD, { action: 'grab' }, source());
+    const entry = (await stickers.list(GUILD))[0];
+    expect(entry.isGlobal).toBe(false);
+    // 没标全局时隔壁服什么都看不到
+    expect(await stickers.list(other)).toHaveLength(0);
+
+    const shared = await stickers.setGlobal(GUILD, entry.id, true);
+    expect(shared.isGlobal).toBe(true);
+    expect((await stickers.list(other)).map((item) => item.name)).toEqual(['cat']);
+
+    // 隔壁服能贴出来，使用次数是同一份
+    const sent = await stickers.execute(other, { action: 'send', query: 'cat' }, source());
+    expect(sent.ok).toBe(true);
+    expect((await stickers.list(GUILD))[0].sentCount).toBe(1);
+
+    // 隔壁服改名，原服看到的就是新名字
+    await stickers.rename(other, entry.id, { name: '咪咪', description: '' });
+    expect((await stickers.list(GUILD))[0].name).toBe('咪咪');
+
+    // 隔壁服再导同一张图：按可见性判重，不会存第二份
+    const dup = await stickers.importUrls(other, [GLOBAL_URL], '后台导入');
+    expect(dup.imported).toHaveLength(0);
+    expect(dup.skipped[0].reason).toBe('「咪咪」已经在库里');
+
+    // 收回本服：只留原服可见
+    await stickers.setGlobal(GUILD, entry.id, false);
+    expect(await stickers.list(other)).toHaveLength(0);
+    expect(await stickers.list(GUILD)).toHaveLength(1);
+  });
+
+  it('导入时可以整批标成全局；额度与重新识图只算本服自己名下的行', async () => {
+    const stickers = await makeService();
+    const other = 'guild-2';
+    const result = await stickers.importUrls(GUILD, [GLOBAL_URL], '后台导入', true);
+    expect(result.imported).toHaveLength(1);
+    expect((await stickers.list(GUILD))[0].isGlobal).toBe(true);
+
+    // 隔壁服看得见，但不是它的行：额度是 0，重新识图也不会去动别人的图
+    const seen = await stickers.list(other);
+    expect(seen.map((item) => item.name)).toEqual(['cat']);
+    expect(seen[0].isGlobal).toBe(true);
+    expect(await stickers.recognize(other, '', 0)).toEqual({
+      total: 0,
+      processed: 0,
+      renamed: 0,
+      kept: 0,
+      usedModel: false,
+      nextCursor: '',
+    });
+
+    // 隔壁服自己也导一张：总数按自己的行算，撞名按可见范围补号
+    const own = await stickers.importUrls(other, [GLOBAL_URL], '后台导入');
+    expect(own.imported).toHaveLength(0);
+  });
+
+  it('描述里点出有几张全服通用；找不到与空服务器 ID 各有报错', async () => {
+    const stickers = await makeService();
+    await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(await stickers.describe(GUILD)).toBe('库里 1 张：cat');
+
+    const entry = (await stickers.list(GUILD))[0];
+    await stickers.setGlobal(GUILD, entry.id, true);
+    expect(await stickers.describe(GUILD)).toBe('库里 1 张，其中 1 张所有服务器通用：cat');
+
+    await expect(stickers.setGlobal(GUILD, 'missing', true)).rejects.toThrow('找不到这张表情。');
+    await expect(stickers.setGlobal('', entry.id, true)).rejects.toThrow('服务器 ID 不能为空。');
+  });
+});
+
 describe('§105 表情库：后台管理', () => {
   it('改名去空白并按上限裁、空名字报错、删除幂等报错', async () => {
     const stickers = await makeService();

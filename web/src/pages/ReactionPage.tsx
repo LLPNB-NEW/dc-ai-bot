@@ -40,6 +40,7 @@ import {
   saveReactionGuide,
   saveReactionModel,
   saveReactionTemplate,
+  setStickerScope,
   stickerFileUrl,
   type BodyEmojiGuideItem,
   type EmojiAlias,
@@ -271,15 +272,20 @@ export default function ReactionPage() {
   const [templateError, setTemplateError] = useState('');
   const [stickerItems, setStickerItems] = useState<StickerEntry[]>([]);
   const [stickerEdits, setStickerEdits] = useState<Record<string, StickerDraft>>({});
-  const [stickerBusy, setStickerBusy] = useState<{ id: string; action: 'save' | 'delete' } | null>(null);
+  const [stickerBusy, setStickerBusy] = useState<{ id: string; action: 'save' | 'delete' | 'scope' } | null>(
+    null,
+  );
   const [stickerMessage, setStickerMessage] = useState('');
   const [stickerError, setStickerError] = useState('');
   const [stickerImportText, setStickerImportText] = useState('');
+  // 两张导入卡各有一个「所有服务器可用」开关，默认不勾：不勾就还是只进本服。
+  const [stickerImportGlobal, setStickerImportGlobal] = useState(false);
   const [stickerImporting, setStickerImporting] = useState(false);
   const [stickerImportProgress, setStickerImportProgress] = useState('');
   const [stickerImportSummary, setStickerImportSummary] = useState('');
   const [stickerImportError, setStickerImportError] = useState('');
   const [stickerEmojiLimit, setStickerEmojiLimit] = useState('200');
+  const [stickerEmojiGlobal, setStickerEmojiGlobal] = useState(false);
   const [stickerEmojiImporting, setStickerEmojiImporting] = useState(false);
   const [stickerEmojiSummary, setStickerEmojiSummary] = useState('');
   const [stickerEmojiError, setStickerEmojiError] = useState('');
@@ -487,12 +493,38 @@ export default function ReactionPage() {
     }
   }
 
+  // 共享范围逐条切换：按钮给出目标状态，成功后用回包整条替换，不整表重拉。
+  async function toggleStickerScope(item: StickerEntry): Promise<void> {
+    if (stickerBusy !== null) return;
+    const target = item.guildId === '' ? guildId.trim() : item.guildId;
+    if (target === '') return;
+    setStickerMessage('');
+    setStickerError('');
+    setStickerBusy({ id: item.id, action: 'scope' });
+    try {
+      const saved = await setStickerScope(target, item.id, !item.isGlobal);
+      setStickerItems((previous) => previous.map((entry) => (entry.id === saved.id ? saved : entry)));
+      setStickerMessage(
+        '已改为' + (saved.isGlobal ? '所有服务器可用' : '仅本服可用') + '：' +
+          (saved.name === '' ? saved.id : saved.name),
+      );
+    } catch (err) {
+      setStickerError(describeStickerError(err));
+    } finally {
+      setStickerBusy(null);
+    }
+  }
+
   async function removeSticker(item: StickerEntry): Promise<void> {
     if (stickerBusy !== null) return;
     const target = item.guildId === '' ? guildId.trim() : item.guildId;
     if (target === '') return;
     const label = item.name === '' ? '这条表情' : '「' + item.name + '」';
-    if (!window.confirm('确定删除' + label + '？删除后不能再恢复')) return;
+    // 全局表情删掉会连累别的服务器，确认文案必须把这层说清。
+    const warning = item.isGlobal
+      ? '这条是所有服务器共用的，删掉后其它服务器也用不了了'
+      : '删除后不能再恢复';
+    if (!window.confirm('确定删除' + label + '？' + warning)) return;
     setStickerMessage('');
     setStickerError('');
     setStickerBusy({ id: item.id, action: 'delete' });
@@ -542,7 +574,7 @@ export default function ReactionPage() {
     try {
       for (let start = 0; start < urls.length; start += STICKER_IMPORT_BATCH) {
         const batch = urls.slice(start, start + STICKER_IMPORT_BATCH);
-        const result = await importStickers(target, batch);
+        const result = await importStickers(target, batch, stickerImportGlobal);
         imported += result.imported.length;
         skipped += result.skipped.length;
         for (const item of result.skipped) reasons.push(item.reason);
@@ -580,7 +612,7 @@ export default function ReactionPage() {
     setStickerEmojiError('');
     setStickerEmojiImporting(true);
     try {
-      const result = await importServerEmojis(target, limit);
+      const result = await importServerEmojis(target, limit, stickerEmojiGlobal);
       setStickerEmojiSummary(
         buildStickerImportSummary(
           result.imported.length,
@@ -1394,6 +1426,14 @@ export default function ReactionPage() {
               onChange={(event) => setStickerImportText(event.target.value)}
             />
           </label>
+          <label className="row checkbox">
+            <input
+              type="checkbox"
+              checked={stickerImportGlobal}
+              onChange={(event) => setStickerImportGlobal(event.target.checked)}
+            />
+            <span>所有服务器可用（勾选后这些表情在任何服务器都能贴）</span>
+          </label>
           {stickerImportProgress === '' ? null : <p className="hint">{stickerImportProgress}</p>}
           {stickerImportSummary === '' ? null : <p className="ok">{stickerImportSummary}</p>}
           {stickerImportError === '' ? null : <p className="error">{stickerImportError}</p>}
@@ -1425,6 +1465,14 @@ export default function ReactionPage() {
               value={stickerEmojiLimit}
               onChange={(event) => setStickerEmojiLimit(event.target.value)}
             />
+          </label>
+          <label className="row checkbox">
+            <input
+              type="checkbox"
+              checked={stickerEmojiGlobal}
+              onChange={(event) => setStickerEmojiGlobal(event.target.checked)}
+            />
+            <span>所有服务器可用（勾选后这些表情在任何服务器都能贴）</span>
           </label>
           {stickerEmojiSummary === '' ? null : <p className="ok">{stickerEmojiSummary}</p>}
           {stickerEmojiError === '' ? null : <p className="error">{stickerEmojiError}</p>}
@@ -1512,6 +1560,18 @@ export default function ReactionPage() {
                       </button>
                       <button
                         type="button"
+                        className="ghost small"
+                        disabled={stickerBusy !== null}
+                        onClick={() => void toggleStickerScope(item)}
+                      >
+                        {pending === 'scope'
+                          ? '切换中…'
+                          : item.isGlobal
+                            ? '改为仅本服'
+                            : '改为全服可用'}
+                      </button>
+                      <button
+                        type="button"
                         className="danger small"
                         disabled={stickerBusy !== null}
                         onClick={() => void removeSticker(item)}
@@ -1521,6 +1581,9 @@ export default function ReactionPage() {
                     </div>
                   </div>
                   <p className="hint">
+                    <span className={item.isGlobal ? 'badge ok-badge' : 'badge'}>
+                      {item.isGlobal ? '全局' : '仅本服'}
+                    </span>{' '}
                     {STICKER_SOURCE_LABELS[item.sourceKind]} · {formatStickerBytes(item.bytes)} · 抓于{' '}
                     {formatUpdatedAt(item.createdAt)} · 被贴过 {String(item.sentCount)} 次 · 抓取人：
                     {item.createdBy === '' ? '未知' : item.createdBy}

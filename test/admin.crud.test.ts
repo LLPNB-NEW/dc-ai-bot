@@ -1343,6 +1343,7 @@ describe('admin route table', () => {
       'POST /api/stickers/import',
       'POST /api/stickers/import-emojis',
       'POST /api/stickers/recognize',
+  'POST /api/stickers/:id/scope',
       'GET /api/stickers/:id/file',
       'PATCH /api/stickers/:id',
       'DELETE /api/stickers/:id',

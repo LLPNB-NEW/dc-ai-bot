@@ -395,6 +395,8 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       const entry: StickerEntry = {
         id: newId(),
         guildId,
+        // 聊天里抓的图默认只给本服用：要不要全服共享是后台的事
+        isGlobal: false,
         name,
         description: clampStickerDescription(''),
         sourceKind: item.candidate.sourceKind,
@@ -435,6 +437,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     guildId: string,
     urls: readonly string[],
     createdBy: string,
+    global = false,
   ): Promise<StickerImportResult> {
     if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
     const sources: ImportSource[] = [];
@@ -446,7 +449,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       sources.push({ url, label: '', sourceKind: 'link' });
       if (sources.length >= STICKER_IMPORT_MAX) break;
     }
-    return importCandidates(guildId, sources, createdBy, true);
+    return importCandidates(guildId, sources, createdBy, true, global);
   }
 
   /**
@@ -458,6 +461,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     guildId: string,
     limit: number,
     createdBy: string,
+    global = false,
   ): Promise<StickerImportResult> {
     if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
     const wanted = Number.isFinite(limit)
@@ -479,7 +483,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       });
       if (sources.length >= wanted) break;
     }
-    return importCandidates(guildId, sources, createdBy, true);
+    return importCandidates(guildId, sources, createdBy, true, global);
   }
 
   /** 下载 → 判重 → （可选）识图命名 → 入库：链接导入与表情导入共用这一条路径 */
@@ -488,6 +492,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     pending: readonly ImportSource[],
     createdBy: string,
     useVision: boolean,
+    global: boolean,
   ): Promise<StickerImportResult> {
     const skipped: Array<{ url: string; reason: string }> = [];
     const accepted: Array<{ source: ImportSource; data: Uint8Array; mediaType: string; sha256: string }> = [];
@@ -538,6 +543,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
         const entry: StickerEntry = {
           id: newId(),
           guildId,
+          isGlobal: global,
           name,
           description: clampStickerDescription(''),
           sourceKind: item.source.sourceKind,
@@ -657,7 +663,9 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     if (entries.length === 0) return '库里还没有表情，管理员可以回复一张图 @我说「抓表情」。';
     const names = entries.slice(0, 40).map((entry) => entry.name);
     const suffix = entries.length > names.length ? ' 等 ' + String(entries.length) + ' 张' : '';
-    return '库里 ' + String(entries.length) + ' 张：' + names.join('、') + suffix;
+    const shared = entries.filter((entry) => entry.isGlobal).length;
+    const scope = shared > 0 ? '，其中 ' + String(shared) + ' 张所有服务器通用' : '';
+    return '库里 ' + String(entries.length) + ' 张' + scope + '：' + names.join('、') + suffix;
   }
 
   return {
@@ -693,6 +701,16 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     async read(guildId: string, id: string): Promise<{ entry: StickerEntry; data: Uint8Array } | null> {
       const found = await store.findData(guildId, id);
       return found === null ? null : { entry: found.entry, data: bytesOfBase64(found.data) };
+    },
+
+    async setGlobal(guildId: string, id: string, isGlobal: boolean): Promise<StickerEntry> {
+      if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+      const updated = await store.setGlobal(guildId, id, isGlobal);
+      if (updated === null) throw new Error('找不到这张表情。');
+      console.info(
+        '[stickers] 共享范围已改 guild=' + guildId + ' id=' + id + ' global=' + String(isGlobal),
+      );
+      return updated;
     },
 
     importUrls,

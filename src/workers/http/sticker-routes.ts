@@ -44,6 +44,18 @@ function readCount(body: Record<string, unknown>): number {
   return Number.NaN;
 }
 
+/** 开关：true/false，字符串 true/false、1/0 也认，其它一律当 false */
+function readFlag(body: Record<string, unknown>, key: string): boolean {
+  const value = body[key];
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (text === 'true' || text === '1') return true;
+  }
+  return false;
+}
+
 function readGuildId(c: Context, body?: Record<string, unknown> | null): string {
   const fromQuery = c.req.query('guildId');
   if (typeof fromQuery === 'string' && fromQuery.trim() !== '') return fromQuery.trim();
@@ -84,8 +96,10 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     const guildId = readGuildId(c, body);
     const urls = body === null ? [] : readUrls(body);
     if (guildId === '' || urls.length === 0) return badRequest(c);
+    // 勾了「所有服务器可用」就把这一批都标成全局
+    const global = body === null ? false : readFlag(body, 'global');
     try {
-      const result = await stickers.importUrls(guildId, urls, '后台导入');
+      const result = await stickers.importUrls(guildId, urls, '后台导入', global);
       return c.json({ ok: true, ...result });
     } catch (error) {
       return failure(c, error);
@@ -99,8 +113,9 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     const guildId = readGuildId(c, body);
     if (guildId === '') return badRequest(c);
     const limit = body === null ? Number.NaN : readCount(body);
+    const global = body === null ? false : readFlag(body, 'global');
     try {
-      const result = await stickers.importEmojis(guildId, limit, '表情导入');
+      const result = await stickers.importEmojis(guildId, limit, '表情导入', global);
       return c.json({ ok: true, ...result });
     } catch (error) {
       return failure(c, error);
@@ -120,6 +135,24 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
       const result = await stickers.recognize(guildId, cursor, limit);
       return c.json({ ok: true, ...result });
     } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 共享范围：把某条表情标成「所有服务器可用」或收回本服
+  app.post('/api/stickers/:id/scope', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    const id = c.req.param('id').trim();
+    // global 必须显式给：漏传就 400，别把「收回本服」当成默认动作
+    if (body === null || guildId === '' || id === '' || !('global' in body)) return badRequest(c);
+    try {
+      const sticker = await stickers.setGlobal(guildId, id, readFlag(body, 'global'));
+      return c.json({ ok: true, sticker });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/找不到/.test(message)) return c.json({ error: 'STICKER_NOT_FOUND', message }, 404);
       return failure(c, error);
     }
   });
