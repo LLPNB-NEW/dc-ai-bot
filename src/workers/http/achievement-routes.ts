@@ -155,6 +155,20 @@ function claimOf(body: Record<string, unknown>): RoleClaimInput {
   };
 }
 
+function claimPanelOf(body: Record<string, unknown>): {
+  channelId: string;
+  title: string;
+  description: string;
+  footer: string;
+} {
+  return {
+    channelId: readText(body, 'channelId'),
+    title: readText(body, 'title'),
+    description: readText(body, 'description'),
+    footer: readText(body, 'footer'),
+  };
+}
+
 function failure(c: Context, error: unknown): Response {
   const message = errorMessage(error);
   if (/不能为空|至少要有一个|必须/.test(message)) return c.json({ error: 'BAD_REQUEST', message }, 400);
@@ -164,7 +178,7 @@ function failure(c: Context, error: unknown): Response {
 export function registerAchievementRoutes(
   app: Hono,
   achievements: AchievementPort | undefined,
-  publishClaimPanel?: (guildId: string, channelId: string, claimId: string) => Promise<string>,
+  publishClaimPanel?: (guildId: string) => Promise<{ messageId: string; edited: boolean }>,
 ): void {
   app.get('/api/achievements', async (c) => {
     if (achievements === undefined) return unavailable(c);
@@ -335,6 +349,42 @@ export function registerAchievementRoutes(
     return c.json({ ok: true, claims: await achievements.listClaims(guildId, includeDisabled) });
   });
 
+  app.get('/api/achievements/claims/panel', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    if (guildId === '') return badRequest(c);
+    return c.json({ ok: true, panel: await achievements.getClaimPanel(guildId) });
+  });
+
+  app.put('/api/achievements/claims/panel', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    if (guildId === '') return badRequest(c);
+    try {
+      return c.json({ ok: true, panel: await achievements.saveClaimPanel(guildId, claimPanelOf(body)) });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 发布/更新常驻消息：Node 端会记住消息 id，下次点发布就是编辑同一条
+  app.post('/api/achievements/claims/publish', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    if (publishClaimPanel === undefined) return c.json({ error: 'CLAIM_PANEL_UNAVAILABLE' }, 501);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    if (guildId === '') return badRequest(c);
+    try {
+      const result = await publishClaimPanel(guildId);
+      return c.json({ ok: true, messageId: result.messageId, edited: result.edited });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
   app.post('/api/achievements/claims', async (c) => {
     if (achievements === undefined) return unavailable(c);
     const body = await readBody(c);
@@ -395,22 +445,6 @@ export function registerAchievementRoutes(
     const userId = readText(body, 'userId');
     if (guildId === '' || id === '' || userId === '') return badRequest(c);
     return outcome(c, await achievements.dropClaim(guildId, userId, id));
-  });
-
-  app.post('/api/achievements/claims/:id/publish', async (c) => {
-    if (achievements === undefined) return unavailable(c);
-    if (publishClaimPanel === undefined) return c.json({ error: 'CLAIM_PANEL_UNAVAILABLE' }, 501);
-    const body = await readBody(c);
-    if (body === null) return badRequest(c);
-    const guildId = readGuildId(c, body);
-    const id = c.req.param('id').trim();
-    const channelId = readText(body, 'channelId');
-    if (guildId === '' || id === '' || channelId === '') return badRequest(c);
-    try {
-      return c.json({ ok: true, messageId: await publishClaimPanel(guildId, channelId, id) });
-    } catch (error) {
-      return failure(c, error);
-    }
   });
 
   app.post('/api/achievements/users/:userId/adjust', async (c) => {

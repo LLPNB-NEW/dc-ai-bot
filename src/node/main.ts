@@ -316,14 +316,26 @@ function createRequestHandlers(
     music: music ?? undefined,
     // 成就 / 雪花：后台 CRUD 与聊天工具共用同一个 AchievementPort
     achievements: achievements ?? undefined,
-    // 领取面板发布：一条常驻消息列该服全部上架的领取配置；claimId 只用来确认这条配置还在
+    // 领取面板发布：一条常驻消息列该服全部上架的领取配置；记住消息 id，下次发布就是编辑同一条
     publishClaimPanel:
       achievements === null
         ? undefined
-        : async (guildId, channelId, claimId) => {
-            const claims = await achievements.listClaims(guildId);
-            if (!claims.some((claim) => claim.id === claimId)) throw new Error('找不到这条领取配置。');
-            return publishClaimPanel({ botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch }, channelId, claims);
+        : async (guildId) => {
+            const [panel, claims] = await Promise.all([
+              achievements.getClaimPanel(guildId),
+              achievements.listClaims(guildId),
+            ]);
+            if (panel === null || panel.channelId === '') throw new Error('先在后台给常驻消息填一个频道。');
+            const copy = { title: panel.title, description: panel.description, footer: panel.footer };
+            const result = await publishClaimPanel(
+              { botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch },
+              panel.channelId,
+              claims,
+              copy,
+              panel.messageId,
+            );
+            await achievements.saveClaimPanel(guildId, panel, result.messageId);
+            return result;
           },
     // §62：后台删单条短期记忆时，先把 Discord 里那条删掉；没配 token 时它自己回一句原因
     pruneDiscordMessage: (row) => {

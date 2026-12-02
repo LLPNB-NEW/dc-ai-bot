@@ -20,7 +20,8 @@
 | ~~P8~~ | ~~EC2 安全组 22 端口收敛来源 IP~~ **已作废**（2026-12-02）：那台 EC2 早退役，现役部署在家里那台机器（`docs/hosting.md` §14.0 已按现状重写） | 无代码改动 | — | — |
 | ~~P9~~ | ~~文档门牌梳理~~ **已完成**（纯文档，不换门牌）：`docs/architecture.md` 新 §99 收录 28 条带门牌的节、16 条没有独立节的门牌、发版必须一起动的 8 处位置，以及已知漂移（§76 缺号、§75 节头缺门牌、多处历史段仍写 `engine.ts:133`、`voice-music-1` 全仓零记录） | `docs/architecture.md` §99；`docs/hosting.md:262` 与 `docs/operations.md` 版本链各加一行指向它 | — | — |
 | ~~P10~~ | ~~语音房音乐改多服务器~~ **已完成**（`music-rooms-1`）：后台先列 bot 已加入的服务器，再逐台启用、选默认频道、停用；每服独立语音连接、队列与随机/循环，可同时多服放歌；`DISCORD_VOICE_*` 降为首次播种，`music-settings.json` 升到 v2，无新迁移 | `docs/architecture.md` §100；`test/node.music-rooms.test.ts` 5 例 | — | — |
-| ~~P12~~ | ~~领取身份组~~ **已完成**（`role-claims-1`）：后台可配「可领取的身份组」（门槛/名额/期限/排序/上下架），`/xiaoxue` 面板加「领身份组」分区并支持把常驻领取消息发到频道；每人每配置一条有效领取，自助退还会释放名额，名额用 `INSERT ... SELECT` 兜底不超卖；迁移 `0052` 重建 `role_grants` 加入 `claim` 来源并新建 `role_claims` | `docs/architecture.md` §102；`test/node.role-claims.test.ts` 18 例 | — | — |
+| ~~P12~~ | ~~领取身份组~~ **已完成**（`role-claims-1`，第二轮 `role-claims-2` 让常驻消息可反复编辑，见 §103）：后台可配「可领取的身份组」（门槛/名额/期限/排序/上下架），`/xiaoxue` 面板加「领身份组」分区并支持把常驻领取消息发到频道；每人每配置一条有效领取，自助退还会释放名额，名额用 `INSERT ... SELECT` 兜底不超卖；迁移 `0052` 重建 `role_grants` 加入 `claim` 来源并新建 `role_claims` | `docs/architecture.md` §102 / §103；`test/node.role-claims.test.ts` 20 例 | — | — |
+| ~~P13~~ | ~~常驻领取消息可编辑~~ **已完成**（`role-claims-2`）：后台「成就 → 领取」顶部新增卡片，可编标题/正文/页脚并记住频道与消息 id；再点发布是 PATCH 原消息，消息被删（404）才重发；迁移 `0053_role_claim_panel.sql` 新建 `role_claim_panels`，总数 53 | `docs/architecture.md` §103；`test/node.role-claims.test.ts` 20 例、`test/achievements.panel.test.ts` 14 例 | — | — |
 | ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6）；第二轮 `music-clear-2` 发现预设在这套上下文工具模式下不进 `system`，改成聊天层按原话纠正 `stop`/`play`/无调用（§101.7） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例、`test/chat.service.test.ts` 兜底 4 例 | — | — |
 
 ## 2 建议顺序
@@ -28,14 +29,14 @@
 1. **P1 先验证**（半小时、不改代码）：验证不过就把它从 P1 降级，避免为一颗不亮的灯泡铺线。
 2. **P3 / P4 两块大的**：P2 已在 `music-store-1` 交付（§98），下一步要么先定图片留存策略（P3），要么先确认 QQ 开放平台的富媒体上行权限（P4）。
 3. **音乐多服务器**已在 `music-rooms-1` 交付（§100），**清空待播队列**随后在 `music-clear-1` 补上（§101），第二轮在 `music-clear-2` 加了按原话纠正的兜底（§101.7）：后台先选服务器再管房间，`music-settings.json` 自动从 v1 升 v2，没有新迁移；部署后到「音乐」页把要放歌的服务器逐台启用并选默认频道，队列要换血就点「清空队列」或在聊天里说「清空队列再放这个歌单」。
-4. **领取身份组**已在 `role-claims-1` 交付（§102）：后台「成就」页新「领取」分区，面板与常驻消息两处入口；部署后到后台把身份组逐条上架，再填频道 ID 点「发布常驻消息」，然后用普通账号各点一次领取与退还。
+4. **领取身份组**已在 `role-claims-1` 交付（§102），常驻消息的可编辑化随后在 `role-claims-2` 补齐（§103）：后台「成就」页新「领取」分区，面板与常驻消息两处入口；部署后到后台把身份组逐条上架，填频道 ID 与文案后先「保存文案」再「发布 / 更新常驻消息」，之后改文案再点发布应编辑同一条，然后用普通账号各点一次领取与退还。
 5. **告一段落**：P9 已交付（§99），文档、门牌、测试三处对齐；剩余 P5–P7 都是「有前置条件才动」的类型，没前置就摆着；P8 已作废（EC2 退役，现役形态见 `docs/hosting.md` §14.0）。
 
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'role-claims-1'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:12` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2039 例；Node 18 文件 / 211 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 52。
+- 门牌：`GATEWAY_BUILD = 'role-claims-2'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:12` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2041 例；Node 18 文件 / 213 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 53。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 

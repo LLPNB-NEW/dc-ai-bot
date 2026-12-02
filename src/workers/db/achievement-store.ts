@@ -13,6 +13,7 @@ import {
   type GachaItem,
   type LedgerEntry,
   type RoleClaim,
+  type RoleClaimPanel,
   type RoleGrant,
   type RoleGrantSource,
   type RoleGrantStatus,
@@ -331,6 +332,28 @@ const CLAIM_SELECT = `SELECT c.*,
   (SELECT COUNT(*) FROM role_grants g
     WHERE g.guild_id = c.guild_id AND g.source = 'claim' AND g.source_id = c.id AND g.status = 'pending') AS pending_count
 FROM role_claims c`;
+
+interface ClaimPanelRow {
+  guild_id: string;
+  channel_id: string;
+  message_id: string;
+  title: string;
+  description: string;
+  footer: string;
+  updated_at: string;
+}
+
+function toClaimPanel(row: ClaimPanelRow): RoleClaimPanel {
+  return {
+    guildId: row.guild_id,
+    channelId: row.channel_id,
+    messageId: row.message_id,
+    title: row.title,
+    description: row.description,
+    footer: row.footer,
+    updatedAt: row.updated_at,
+  };
+}
 
 function toRoleClaim(row: RoleClaimRow): RoleClaim {
   return {
@@ -981,6 +1004,32 @@ export class AchievementStore {
 
   async deleteClaim(guildId: string, id: string): Promise<void> {
     await this.#db.prepare('DELETE FROM role_claims WHERE guild_id = ? AND id = ?').bind(guildId, id).run();
+  }
+
+  async readClaimPanel(guildId: string): Promise<RoleClaimPanel | null> {
+    const row = await this.#db
+      .prepare('SELECT * FROM role_claim_panels WHERE guild_id = ?')
+      .bind(guildId)
+      .first<ClaimPanelRow>();
+    return row === null ? null : toClaimPanel(row);
+  }
+
+  async upsertClaimPanel(panel: RoleClaimPanel): Promise<void> {
+    await this.#db
+      .prepare(
+        `INSERT INTO role_claim_panels
+           (guild_id, channel_id, message_id, title, description, footer, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (guild_id) DO UPDATE SET
+           channel_id = excluded.channel_id,
+           message_id = excluded.message_id,
+           title = excluded.title,
+           description = excluded.description,
+           footer = excluded.footer,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(panel.guildId, panel.channelId, panel.messageId, panel.title, panel.description, panel.footer, panel.updatedAt)
+      .run();
   }
 
   async listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]> {

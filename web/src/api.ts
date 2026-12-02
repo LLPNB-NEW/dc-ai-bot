@@ -5081,6 +5081,24 @@ export interface RoleClaim {
 
 export type RoleClaimInput = Omit<RoleClaim, 'id' | 'guildId' | 'grantedCount' | 'pendingCount'>;
 
+/** 常驻领取消息：后台存一份文案与频道，发布时编辑同一条；messageId 为空串表示还没发过。 */
+export interface RoleClaimPanel {
+  guildId: string;
+  channelId: string;
+  messageId: string;
+  title: string;
+  description: string;
+  footer: string;
+  updatedAt: string;
+}
+
+export interface RoleClaimPanelInput {
+  channelId: string;
+  title: string;
+  description: string;
+  footer: string;
+}
+
 export interface AchievementOverview {
   config: AchievementConfig;
   achievements: AchievementItem[];
@@ -5488,6 +5506,22 @@ function toRoleClaims(raw: unknown): RoleClaim[] {
   return claims;
 }
 
+function toRoleClaimPanel(raw: unknown): RoleClaimPanel | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const source = toRecord(raw);
+  const channelId = toNonEmptyString(source.channelId);
+  if (channelId === null) return null;
+  return {
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    channelId,
+    messageId: toNonEmptyString(source.messageId) ?? '',
+    title: toNonEmptyString(source.title) ?? '',
+    description: toNonEmptyString(source.description) ?? '',
+    footer: toNonEmptyString(source.footer) ?? '',
+    updatedAt: toNonEmptyString(source.updatedAt) ?? '',
+  };
+}
+
 function toAchievementLedgerEntry(raw: unknown): AchievementLedgerEntry {
   const source = toRecord(raw);
   return {
@@ -5757,14 +5791,38 @@ export async function revokeRoleClaimGrant(id: string, guildId: string, userId: 
   return message ?? '已撤销领取';
 }
 
-/** 把领取面板发到频道；返回 Discord 消息 id，空串表示服务端没带回来。 */
-export async function publishRoleClaim(id: string, guildId: string, channelId: string): Promise<string> {
+/** 读常驻领取消息配置；没配置过时服务端回 panel: null。 */
+export async function fetchRoleClaimPanel(guildId: string): Promise<RoleClaimPanel | null> {
   const payload = await request<Record<string, unknown>>(
-    'POST',
-    '/api/achievements/claims/' + encodeURIComponent(id) + '/publish',
-    { guildId, channelId },
+    'GET',
+    '/api/achievements/claims/panel?guildId=' + encodeURIComponent(guildId),
   );
-  return toNonEmptyString(payload.messageId) ?? '';
+  return toRoleClaimPanel(payload.panel);
+}
+
+export async function saveRoleClaimPanel(
+  guildId: string,
+  input: RoleClaimPanelInput,
+): Promise<RoleClaimPanel> {
+  const payload = await request<Record<string, unknown>>('PUT', '/api/achievements/claims/panel', {
+    guildId,
+    ...input,
+  });
+  const panel = toRoleClaimPanel(payload.panel);
+  if (panel === null) throw new Error('保存常驻消息文案失败：服务器返回的数据不完整');
+  return panel;
+}
+
+/** 发布或更新那条常驻消息；edited 表示这次改的是已有消息。 */
+export async function publishRoleClaimPanel(
+  guildId: string,
+): Promise<{ messageId: string; edited: boolean }> {
+  const payload = await request<Record<string, unknown>>('POST', '/api/achievements/claims/publish', {
+    guildId,
+  });
+  const messageId = toNonEmptyString(payload.messageId);
+  if (messageId === null) throw new Error('发布常驻消息失败：服务器没有返回消息 ID');
+  return { messageId, edited: payload.edited === true };
 }
 
 export async function pushAchievementProgress(input: AchievementProgressInput): Promise<string> {

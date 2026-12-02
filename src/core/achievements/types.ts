@@ -248,6 +248,25 @@ export interface RoleClaimInput {
   sort: number;
 }
 
+/** 频道里那条常驻领取消息的设置：文案留空表示用内置默认。 */
+export interface RoleClaimPanel {
+  guildId: string;
+  channelId: string;
+  /** 上次发布出来的消息 id；换频道后由服务层清空。 */
+  messageId: string;
+  title: string;
+  description: string;
+  footer: string;
+  updatedAt: string;
+}
+
+export interface RoleClaimPanelInput {
+  channelId: string;
+  title: string;
+  description: string;
+  footer: string;
+}
+
 export interface AchievementUnlock {
   achievementId: string;
   name: string;
@@ -383,6 +402,9 @@ export interface AchievementPort {
   claimRole(guildId: string, userId: string, claimId: string, displayName?: string): Promise<AchievementOutcome>;
   dropClaim(guildId: string, userId: string, claimId: string): Promise<AchievementOutcome>;
   listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]>;
+  getClaimPanel(guildId: string): Promise<RoleClaimPanel | null>;
+  /** messageId 省略时保留库里的消息 id；传空串表示下一次发布重新建消息。 */
+  saveClaimPanel(guildId: string, input: RoleClaimPanelInput, messageId?: string): Promise<RoleClaimPanel>;
 
   expireRoles(): Promise<number>;
   observeMessage(message: ObservedMessage): Promise<void>;

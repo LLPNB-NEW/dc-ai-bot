@@ -6,7 +6,7 @@ import {
   type RoleClaim,
 } from '../src/core/achievements/types';
 import { normalizePanelConfig } from '../src/core/achievements/panel';
-import { CLAIM_EMPTY_TEXT, claimPanelMessage, publishClaimPanel } from '../src/workers/discord/claim-panel';
+import { CLAIM_EMPTY_TEXT, claimListEmbed, claimPanelMessage, publishClaimPanel } from '../src/workers/discord/claim-panel';
 import {
   buildAchievementsView,
   buildClaimView,
@@ -235,6 +235,71 @@ describe('领取身份组视图', () => {
     expect(parsePanelCustomId('xiaoxue:claim-select:user-1')).toBeNull();
   });
 
+  it('claimPanelMessage 用后台文案覆盖标题、说明与页脚', () => {
+    const payload = claimPanelMessage([CLAIM], {
+      title: '来挑一个身份组',
+      description: '点下面选，随时可以退还。',
+      footer: '有问题找管理员',
+    });
+    const embed = payload.embeds[0] as {
+      title?: string;
+      description?: string;
+      footer?: { text: string };
+    };
+    expect(embed.title).toBe('来挑一个身份组');
+    expect(embed.description?.startsWith('点下面选，随时可以退还。')).toBe(true);
+    expect(embed.description).toContain(CLAIM.label);
+    expect(embed.footer?.text).toBe('有问题找管理员');
+
+    const fallback = claimListEmbed([]) as { title?: string; description?: string; footer?: unknown };
+    expect(fallback.title).toBe('领取身份组');
+    expect(fallback.description).toBe(CLAIM_EMPTY_TEXT);
+    expect(fallback.footer).toBeUndefined();
+  });
+
+  it('publishClaimPanel 带 messageId 时编辑原消息，404 才重发新消息', async () => {
+    const patched: string[] = [];
+    const patchOk = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      patched.push(init?.method + ' ' + String(input));
+      return new Response(JSON.stringify({ id: 'msg-3' }), { status: 200 });
+    }) as typeof fetch;
+    const edited = await publishClaimPanel(
+      { botToken: 'token', apiBase: 'https://discord.test/api/v10', fetch: patchOk },
+      'channel-1',
+      [CLAIM],
+      { title: '', description: '', footer: '' },
+      'msg-3',
+    );
+    expect(edited).toEqual({ messageId: 'msg-3', edited: true });
+    expect(patched).toEqual(['PATCH https://discord.test/api/v10/channels/channel-1/messages/msg-3']);
+
+    const flow: string[] = [];
+    let call = 0;
+    const gone = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      call += 1;
+      flow.push(String(init?.method) + ' ' + String(input));
+      if (call === 1) return new Response('unknown message', { status: 404 });
+      return new Response(JSON.stringify({ id: 'msg-4' }), { status: 200 });
+    }) as typeof fetch;
+    const resent = await publishClaimPanel(
+      { botToken: 'token', apiBase: 'https://discord.test/api/v10', fetch: gone },
+      'channel-1',
+      [],
+      undefined,
+      'msg-old',
+    );
+    expect(resent).toEqual({ messageId: 'msg-4', edited: false });
+    expect(flow).toEqual([
+      'PATCH https://discord.test/api/v10/channels/channel-1/messages/msg-old',
+      'POST https://discord.test/api/v10/channels/channel-1/messages?wait=true',
+    ]);
+
+    const refused = (async () => new Response('boom', { status: 500 })) as typeof fetch;
+    await expect(
+      publishClaimPanel({ botToken: 'token', fetch: refused }, 'channel-1', [], undefined, 'msg-5'),
+    ).rejects.toThrow('discord HTTP 500');
+  });
+
   it('publishClaimPanel 用 bot token 直发频道消息并回消息 id', async () => {
     const seen: { url: string; init?: RequestInit }[] = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -245,12 +310,12 @@ describe('领取身份组视图', () => {
       });
     }) as typeof fetch;
 
-    const id = await publishClaimPanel(
+    const created = await publishClaimPanel(
       { botToken: ' bot-token ', apiBase: 'https://discord.test/api/v10/', fetch: fetchImpl },
       'channel-1',
       [CLAIM],
     );
-    expect(id).toBe('msg-9');
+    expect(created).toEqual({ messageId: 'msg-9', edited: false });
     expect(seen[0]?.url).toBe('https://discord.test/api/v10/channels/channel-1/messages?wait=true');
     expect(seen[0]?.init?.method).toBe('POST');
     const headers = seen[0]?.init?.headers as Record<string, string>;

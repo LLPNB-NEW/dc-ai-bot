@@ -337,6 +337,40 @@ describe('退还身份组', () => {
   });
 });
 
+describe('常驻领取消息', () => {
+  it('保存后读回，文案裁长，非法频道拒绝', async () => {
+    expect(await service.getClaimPanel(GUILD)).toBeNull();
+    const saved = await service.saveClaimPanel(GUILD, {
+      channelId: '1562164723854610453',
+      title: ' 来挑一个身份组 ',
+      description: 'x'.repeat(2100),
+      footer: ' 有事找管理员 ',
+    });
+    expect(saved.title).toBe('来挑一个身份组');
+    expect(saved.description).toHaveLength(2000);
+    expect(saved.footer).toBe('有事找管理员');
+    expect(saved.messageId).toBe('');
+    expect(await service.getClaimPanel(GUILD)).toEqual(saved);
+    await expect(
+      service.saveClaimPanel(GUILD, { channelId: 'not-a-channel', title: '', description: '', footer: '' }),
+    ).rejects.toThrow('频道 ID 看起来不对。');
+  });
+
+  it('同频道保存保留消息 id，换频道就清空等重发', async () => {
+    const channel = '1562164723854610453';
+    await service.saveClaimPanel(GUILD, { channelId: channel, title: 'A', description: '', footer: '' }, 'msg-1');
+    const kept = await service.saveClaimPanel(GUILD, { channelId: channel, title: 'B', description: '', footer: '' });
+    expect(kept.messageId).toBe('msg-1');
+    const moved = await service.saveClaimPanel(GUILD, {
+      channelId: '1562164723854610454',
+      title: 'B',
+      description: '',
+      footer: '',
+    });
+    expect(moved.messageId).toBe('');
+  });
+});
+
 describe('领取记录列表', () => {
   it('按创建时间倒序，limit 夹到 1..200', async () => {
     const claim = await createClaim();

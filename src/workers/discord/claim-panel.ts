@@ -16,6 +16,7 @@ export const CLAIM_SELECT_CUSTOM_ID = CLAIM_PREFIX + ':claim-select';
 export const CLAIM_EMPTY_TEXT = '管理员还没放可领取的身份组。';
 
 const CLAIM_TITLE = '领取身份组';
+const DEFAULT_CLAIM_DESCRIPTION = '选一个身份组，点「领取」拿角色；不想要了点「退还」，名额会放回去。';
 /** Discord 下拉最多 25 项；超出的按 sort 截断并在文案里说明。 */
 const CLAIM_LIMIT = 25;
 const COLOR_INFO = 0x5865f2;
@@ -23,6 +24,13 @@ const COLOR_INFO = 0x5865f2;
 export interface ClaimPanelPayload {
   embeds: PanelEmbed[];
   components: PanelActionRow[];
+}
+
+/** 后台可编辑的文案；空串表示用内置默认（标题默认「领取身份组」，说明默认只列清单，页脚没有）。 */
+export interface ClaimPanelCopy {
+  title: string;
+  description: string;
+  footer: string;
 }
 
 function clip(value: string, limit: number): string {
@@ -39,17 +47,25 @@ function selectableClaims(claims: readonly RoleClaim[]): RoleClaim[] {
   return claims.filter((claim) => claim.enabled).sort((left, right) => left.sort - right.sort);
 }
 
-export function claimListEmbed(claims: readonly RoleClaim[]): PanelEmbed {
+export function claimListEmbed(claims: readonly RoleClaim[], copy?: ClaimPanelCopy): PanelEmbed {
   const enabled = selectableClaims(claims);
   const shown = enabled.slice(0, CLAIM_LIMIT);
-  let description = enabled.length === 0 ? CLAIM_EMPTY_TEXT : clip(shown.map(claimLine).join('\n'), 4000);
+  let listing = enabled.length === 0 ? CLAIM_EMPTY_TEXT : clip(shown.map(claimLine).join('\n'), 3000);
   if (enabled.length > CLAIM_LIMIT) {
-    description = clip(
-      description + '\n还有 ' + String(enabled.length - CLAIM_LIMIT) + ' 个没显示，上面是按顺序排在前面的。',
-      4000,
+    listing = clip(
+      listing + '\n还有 ' + String(enabled.length - CLAIM_LIMIT) + ' 个没显示，上面是按顺序排在前面的。',
+      3000,
     );
   }
-  return { title: CLAIM_TITLE, color: COLOR_INFO, description };
+  const intro = clip(copy?.description ?? '', 2000);
+  const embed: PanelEmbed = {
+    title: clip(copy?.title ?? '', 100) || CLAIM_TITLE,
+    color: COLOR_INFO,
+    description: intro === '' ? listing : clip(intro + '\n\n' + listing, 4000),
+  };
+  const footer = clip(copy?.footer ?? '', 200);
+  if (footer !== '') embed.footer = { text: footer };
+  return embed;
 }
 
 export function claimSelectRows(claims: readonly RoleClaim[]): PanelActionRow[] {
@@ -76,30 +92,46 @@ export function claimSelectRows(claims: readonly RoleClaim[]): PanelActionRow[] 
   ];
 }
 
-export function claimPanelMessage(claims: readonly RoleClaim[]): ClaimPanelPayload {
-  return { embeds: [claimListEmbed(claims)], components: claimSelectRows(claims) };
+export function claimPanelMessage(claims: readonly RoleClaim[], copy?: ClaimPanelCopy): ClaimPanelPayload {
+  return { embeds: [claimListEmbed(claims, copy)], components: claimSelectRows(claims) };
 }
 
 /**
- * 发一条常驻领取消息：Bot token 直连 POST /channels/{id}/messages（交互 webhook 只能改自己那条）。
- * 返回新消息 id；不会 ping 任何人。
+ * 发或改一条常驻领取消息：给了 messageId 就 PATCH 那条，404 说明消息被删了，重发一条。
+ * 返回最终消息 id 与是不是编辑（edited=false 表示这一次新建了消息）。不会 ping 任何人。
  */
 export async function publishClaimPanel(
   options: ChannelRestOptions,
   channelId: string,
   claims: readonly RoleClaim[],
-): Promise<string> {
+  copy?: ClaimPanelCopy,
+  messageId = '',
+): Promise<{ messageId: string; edited: boolean }> {
   const apiBase = (options.apiBase ?? DEFAULT_API_BASE).replace(/\/+$/, '');
   const doFetch =
     options.fetch ??
     ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => globalThis.fetch(input, init));
+  const body = JSON.stringify({ ...claimPanelMessage(claims, copy), allowed_mentions: { parse: [] } });
+  const headers = {
+    authorization: 'Bot ' + options.botToken.trim(),
+    'content-type': 'application/json',
+  };
+  const existing = messageId.trim();
+  if (existing !== '') {
+    const patched = await doFetch(
+      apiBase + '/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(existing),
+      { method: 'PATCH', headers, body },
+    );
+    const patchText = await patched.text().catch(() => '');
+    if (patched.ok) return { messageId: existing, edited: true };
+    if (patched.status !== 404) {
+      throw new Error('discord HTTP ' + String(patched.status) + ': ' + patchText.slice(0, 200));
+    }
+  }
   const response = await doFetch(apiBase + '/channels/' + encodeURIComponent(channelId) + '/messages?wait=true', {
     method: 'POST',
-    headers: {
-      authorization: 'Bot ' + options.botToken.trim(),
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ ...claimPanelMessage(claims), allowed_mentions: { parse: [] } }),
+    headers,
+    body,
   });
   const text = await response.text().catch(() => '');
   if (!response.ok) throw new Error('discord HTTP ' + String(response.status) + ': ' + text.slice(0, 200));
@@ -111,5 +143,5 @@ export async function publishClaimPanel(
   }
   const id = typeof created.id === 'string' ? created.id : '';
   if (id === '') throw new Error('discord 没有返回消息 id：' + text.slice(0, 200));
-  return id;
+  return { messageId: id, edited: false };
 }
