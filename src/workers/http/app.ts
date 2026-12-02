@@ -442,8 +442,10 @@ export interface AdminAppDeps {
   previewBackfill?: (key: ChannelKey, range: TimeRange) => Promise<BackfillPreview>;
   /** 语音房音乐控制卡；Workers 不装配，整组 /api/music 端点回 501 */
   music?: MusicPort;
-  /** 成就 / 雪花 / 抽奖 / 商店；Workers 不装配，整组 /api/achievements 端点回 501 */
+  /** 成就 / 雪花 / 抽奖 / 商店 / 领取身份组；Workers 不装配，整组 /api/achievements 端点回 501 */
   achievements?: AchievementPort;
+  /** 把领取面板发到频道；要 bot token，Workers 不装配时 /claims/:id/publish 回 501 */
+  publishClaimPanel?: (guildId: string, channelId: string, claimId: string) => Promise<string>;
   /** §35：按时间范围补记一段记忆（不动游标）；未接线时 backfill 端点回 501 */
   backfillSummary?: (key: ChannelKey, range: TimeRange) => Promise<BackfillOutcome | null>;
   /** §26.4：频道级记忆配置；没有行时按 memoryDefaults 临时拼一份（updatedAt 空串） */
@@ -3556,7 +3558,7 @@ export function createAdminApp(deps: AdminAppDeps): Hono {
   });
 
   registerMusicRoutes(app, deps.music);
-  registerAchievementRoutes(app, deps.achievements);
+  registerAchievementRoutes(app, deps.achievements, deps.publishClaimPanel);
 
   return app;
 }

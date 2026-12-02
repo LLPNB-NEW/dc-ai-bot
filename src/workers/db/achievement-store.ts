@@ -12,12 +12,14 @@ import {
   type AchievementUserSummary,
   type GachaItem,
   type LedgerEntry,
+  type RoleClaim,
   type RoleGrant,
   type RoleGrantSource,
   type RoleGrantStatus,
   type ShopItem,
 } from '../../core/achievements/types';
 import { normalizePanelConfig } from '../../core/achievements/panel';
+import { isRoleClaimConditionType } from '../../core/achievements/claim';
 
 export interface AchievementUserRecord extends AchievementUserSummary {
   firstSeenAt: string;
@@ -143,6 +145,24 @@ interface GrantRow {
   error: string;
   created_at: string;
   updated_at: string;
+}
+
+interface RoleClaimRow {
+  id: string;
+  guild_id: string;
+  role_id: string;
+  label: string;
+  description: string;
+  condition_type: string;
+  condition_key: string;
+  condition_value: number;
+  capacity: number | null;
+  duration_days: number;
+  enabled: number;
+  sort: number;
+  created_at: string;
+  granted_count: number;
+  pending_count: number;
 }
 
 function int(value: unknown): number {
@@ -282,7 +302,9 @@ function toShop(row: ShopRow): ShopItem {
 
 function toGrant(row: GrantRow): RoleGrant {
   const source: RoleGrantSource =
-    row.source === 'gacha' || row.source === 'shop' || row.source === 'manual' ? row.source : 'achievement';
+    row.source === 'gacha' || row.source === 'shop' || row.source === 'manual' || row.source === 'claim'
+      ? row.source
+      : 'achievement';
   const status: RoleGrantStatus =
     row.status === 'granted' || row.status === 'failed' || row.status === 'revoked' || row.status === 'expired'
       ? row.status
@@ -300,6 +322,32 @@ function toGrant(row: GrantRow): RoleGrant {
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+const CLAIM_SELECT = `SELECT c.*,
+  (SELECT COUNT(*) FROM role_grants g
+    WHERE g.guild_id = c.guild_id AND g.source = 'claim' AND g.source_id = c.id AND g.status = 'granted') AS granted_count,
+  (SELECT COUNT(*) FROM role_grants g
+    WHERE g.guild_id = c.guild_id AND g.source = 'claim' AND g.source_id = c.id AND g.status = 'pending') AS pending_count
+FROM role_claims c`;
+
+function toRoleClaim(row: RoleClaimRow): RoleClaim {
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    roleId: row.role_id,
+    label: row.label,
+    description: row.description,
+    conditionType: isRoleClaimConditionType(row.condition_type) ? row.condition_type : 'none',
+    conditionKey: row.condition_key,
+    conditionValue: int(row.condition_value),
+    capacity: nullableInt(row.capacity),
+    durationDays: int(row.duration_days),
+    enabled: bool(row.enabled),
+    sort: int(row.sort),
+    grantedCount: int(row.granted_count),
+    pendingCount: int(row.pending_count),
   };
 }
 
@@ -854,6 +902,174 @@ export class AchievementStore {
       .prepare('UPDATE shop_items SET stock = stock + 1 WHERE guild_id = ? AND id = ? AND stock IS NOT NULL')
       .bind(guildId, id)
       .run();
+  }
+
+  async listClaims(guildId: string, includeDisabled: boolean): Promise<RoleClaim[]> {
+    const where = includeDisabled ? 'c.guild_id = ?' : 'c.guild_id = ? AND c.enabled = 1';
+    const { results } = await this.#db
+      .prepare(CLAIM_SELECT + ' WHERE ' + where + ' ORDER BY c.sort ASC, c.created_at ASC')
+      .bind(guildId)
+      .all<RoleClaimRow>();
+    return (results ?? []).map(toRoleClaim);
+  }
+
+  async findClaim(guildId: string, id: string): Promise<RoleClaim | null> {
+    const row = await this.#db
+      .prepare(CLAIM_SELECT + ' WHERE c.guild_id = ? AND c.id = ?')
+      .bind(guildId, id)
+      .first<RoleClaimRow>();
+    return row === null ? null : toRoleClaim(row);
+  }
+
+  async findClaimByRole(guildId: string, roleId: string): Promise<RoleClaim | null> {
+    const row = await this.#db
+      .prepare(CLAIM_SELECT + ' WHERE c.guild_id = ? AND c.role_id = ?')
+      .bind(guildId, roleId)
+      .first<RoleClaimRow>();
+    return row === null ? null : toRoleClaim(row);
+  }
+
+  async insertClaim(claim: RoleClaim, createdAt: string): Promise<void> {
+    await this.#db
+      .prepare(
+        `INSERT INTO role_claims
+           (id, guild_id, role_id, label, description, condition_type, condition_key, condition_value, capacity, duration_days, enabled, sort, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        claim.id,
+        claim.guildId,
+        claim.roleId,
+        claim.label,
+        claim.description,
+        claim.conditionType,
+        claim.conditionKey,
+        claim.conditionValue,
+        claim.capacity,
+        claim.durationDays,
+        claim.enabled ? 1 : 0,
+        claim.sort,
+        createdAt,
+      )
+      .run();
+  }
+
+  async updateClaim(claim: RoleClaim): Promise<void> {
+    await this.#db
+      .prepare(
+        `UPDATE role_claims SET
+           role_id = ?, label = ?, description = ?, condition_type = ?, condition_key = ?, condition_value = ?,
+           capacity = ?, duration_days = ?, enabled = ?, sort = ?
+         WHERE id = ? AND guild_id = ?`,
+      )
+      .bind(
+        claim.roleId,
+        claim.label,
+        claim.description,
+        claim.conditionType,
+        claim.conditionKey,
+        claim.conditionValue,
+        claim.capacity,
+        claim.durationDays,
+        claim.enabled ? 1 : 0,
+        claim.sort,
+        claim.id,
+        claim.guildId,
+      )
+      .run();
+  }
+
+  async deleteClaim(guildId: string, id: string): Promise<void> {
+    await this.#db.prepare('DELETE FROM role_claims WHERE guild_id = ? AND id = ?').bind(guildId, id).run();
+  }
+
+  async listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]> {
+    const capped = Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit), 200)) : 200;
+    const { results } = await this.#db
+      .prepare(
+        `SELECT * FROM role_grants
+          WHERE guild_id = ? AND source = 'claim' AND source_id = ?
+          ORDER BY created_at DESC LIMIT ?`,
+      )
+      .bind(guildId, claimId, capped)
+      .all<GrantRow>();
+    return (results ?? []).map(toGrant);
+  }
+
+  async findClaimGrant(guildId: string, userId: string, claimId: string): Promise<RoleGrant | null> {
+    const row = await this.#db
+      .prepare(
+        `SELECT * FROM role_grants
+          WHERE guild_id = ? AND user_id = ? AND source = 'claim' AND source_id = ?
+            AND status IN ('pending', 'granted')
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+      .bind(guildId, userId, claimId)
+      .first<GrantRow>();
+    return row === null ? null : toGrant(row);
+  }
+
+  async insertClaimGrant(input: RoleGrantInput): Promise<void> {
+    await this.#db
+      .prepare(
+        `INSERT INTO role_grants
+           (id, grant_key, guild_id, user_id, role_id, role_name, source, source_id, expires_at, status, error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.id,
+        input.grantKey,
+        input.guildId,
+        input.userId,
+        input.roleId,
+        input.roleName,
+        input.source,
+        input.sourceId,
+        input.expiresAt,
+        input.status,
+        input.error,
+        input.createdAt,
+        input.updatedAt,
+      )
+      .run();
+  }
+
+  /**
+   * 名额有限时把「还有没有位置」和写入放进同一条语句：并发抢最后一个名额只有一个能落行。
+   * 落没落行靠回读判断，SqlStatement.run() 的返回值跨运行时形状不一致。
+   */
+  async insertClaimGrantWithinCapacity(input: RoleGrantInput, capacity: number | null): Promise<boolean> {
+    const guard =
+      capacity === null
+        ? ''
+        : `WHERE (SELECT COUNT(*) FROM role_grants
+             WHERE guild_id = ? AND source = 'claim' AND source_id = ?
+               AND status IN ('pending', 'granted')) < ?`;
+    await this.#db
+      .prepare(
+        `INSERT INTO role_grants
+           (id, grant_key, guild_id, user_id, role_id, role_name, source, source_id, expires_at, status, error, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ` + guard,
+      )
+      .bind(
+        input.id,
+        input.grantKey,
+        input.guildId,
+        input.userId,
+        input.roleId,
+        input.roleName,
+        input.source,
+        input.sourceId,
+        input.expiresAt,
+        input.status,
+        input.error,
+        input.createdAt,
+        input.updatedAt,
+        ...(capacity === null ? [] : [input.guildId, input.sourceId, capacity]),
+      )
+      .run();
+    if (capacity === null) return true;
+    return (await this.findClaimGrant(input.guildId, input.userId, input.sourceId)) !== null;
   }
 
   async insertRoleGrant(input: RoleGrantInput): Promise<void> {

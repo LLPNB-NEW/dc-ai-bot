@@ -8,14 +8,20 @@ import type {
   AchievementPanelFeature,
   AchievementProfile,
   AchievementProgressLine,
+  RoleClaim,
   ShopItem,
 } from '../../core/achievements/types';
 import { normalizePanelConfig } from '../../core/achievements/panel';
+import { claimListEmbed, claimSelectRows } from './claim-panel';
 
 export const PANEL_PREFIX = 'xiaoxue';
 export const PANEL_ACTION_HOME = 'home';
 export const PANEL_ACTION_SHOP_SELECT = 'shop-select';
 export const PANEL_ACTION_SHOP_BUY = 'shop-buy';
+/** 领身份组的三个动作都不带 userId：常驻消息是给大家点的，操作者从 interaction 现取 */
+export const PANEL_ACTION_CLAIM_SELECT = 'claim-select';
+export const PANEL_ACTION_CLAIM_PICK = 'claim-pick';
+export const PANEL_ACTION_CLAIM_DROP = 'claim-drop';
 
 export interface PanelEmbedField {
   name: string;
@@ -70,7 +76,10 @@ export type PanelActionKind =
   | AchievementPanelFeature
   | typeof PANEL_ACTION_HOME
   | typeof PANEL_ACTION_SHOP_SELECT
-  | typeof PANEL_ACTION_SHOP_BUY;
+  | typeof PANEL_ACTION_SHOP_BUY
+  | typeof PANEL_ACTION_CLAIM_SELECT
+  | typeof PANEL_ACTION_CLAIM_PICK
+  | typeof PANEL_ACTION_CLAIM_DROP;
 
 export interface PanelAction {
   action: PanelActionKind;
@@ -84,9 +93,13 @@ const PANEL_ACTIONS: readonly PanelActionKind[] = [
   'achievements',
   'gacha',
   'shop',
+  'claim',
   PANEL_ACTION_HOME,
   PANEL_ACTION_SHOP_SELECT,
   PANEL_ACTION_SHOP_BUY,
+  PANEL_ACTION_CLAIM_SELECT,
+  PANEL_ACTION_CLAIM_PICK,
+  PANEL_ACTION_CLAIM_DROP,
 ];
 
 const FEATURE_META: Record<AchievementPanelFeature, { emoji: string; style: number }> = {
@@ -95,6 +108,7 @@ const FEATURE_META: Record<AchievementPanelFeature, { emoji: string; style: numb
   achievements: { emoji: '🏆', style: 2 },
   gacha: { emoji: '🎰', style: 1 },
   shop: { emoji: '🛒', style: 2 },
+  claim: { emoji: '🎫', style: 1 },
 };
 
 const COLOR_OK = 0x57f287;
@@ -114,9 +128,18 @@ function customId(action: PanelActionKind, userId: string, itemId = ''): string 
 
 export function parsePanelCustomId(raw: string): PanelAction | null {
   const parts = raw.split(':');
-  if (parts.length < 3 || parts[0] !== PANEL_PREFIX) return null;
+  if (parts.length < 2 || parts[0] !== PANEL_PREFIX) return null;
   const action = parts[1] as PanelActionKind;
   if (!PANEL_ACTIONS.includes(action)) return null;
+  // 领取三个动作不绑人：第三段是 claimId 而不是 userId。
+  if (action === PANEL_ACTION_CLAIM_SELECT) {
+    return parts.length === 2 ? { action, userId: '', itemId: '' } : null;
+  }
+  if (action === PANEL_ACTION_CLAIM_PICK || action === PANEL_ACTION_CLAIM_DROP) {
+    const claimId = (parts[2] ?? '').trim();
+    return claimId === '' ? null : { action, userId: '', itemId: claimId };
+  }
+  if (parts.length < 3) return null;
   const userId = parts[2] ?? '';
   if (userId === '') return null;
   return { action, userId, itemId: parts[3] ?? '' };
@@ -128,6 +151,15 @@ function homeButton(userId: string): PanelButton {
 
 function actionRow(buttons: PanelButton[]): PanelActionRow[] {
   return buttons.length === 0 ? [] : [{ type: 1, components: buttons.slice(0, 5) }];
+}
+
+/** 主面板按钮会超过 5 个（默认 6 个），按每行 5 个折行，最多 5 行。 */
+function actionRows(buttons: PanelButton[]): PanelActionRow[] {
+  const rows: PanelActionRow[] = [];
+  for (let index = 0; index < buttons.length && rows.length < 5; index += 5) {
+    rows.push({ type: 1, components: buttons.slice(index, index + 5) });
+  }
+  return rows;
 }
 
 function panelButton(button: AchievementPanelButton, userId: string): PanelButton {
@@ -169,7 +201,7 @@ export function buildHomeView(config: AchievementConfig, profile: AchievementPro
   const footer = footerOf(panel);
   if (footer !== undefined) embed.footer = footer;
   const buttons = panel.buttons.filter((button) => button.enabled).map((button) => panelButton(button, userId));
-  return { embeds: [embed], components: actionRow(buttons) };
+  return { embeds: [embed], components: actionRows(buttons) };
 }
 
 export function buildProfileView(profile: AchievementProfile, userId: string): PanelPayload {
@@ -261,6 +293,38 @@ export function buildShopDetailView(item: ShopItem, userId: string): PanelPayloa
       homeButton(userId),
     ]),
   };
+}
+
+function claimActionId(action: typeof PANEL_ACTION_CLAIM_PICK | typeof PANEL_ACTION_CLAIM_DROP, claimId: string): string {
+  return PANEL_PREFIX + ':' + action + ':' + claimId;
+}
+
+/** 领取分区：下拉列可领的，选中后才出现「领取 / 退还」两个动作。 */
+export function buildClaimView(claims: readonly RoleClaim[], userId: string, selectedClaimId = ''): PanelPayload {
+  const embed = claimListEmbed(claims);
+  const components: PanelActionRow[] = claimSelectRows(claims);
+  const selected = claims.find((claim) => claim.enabled && claim.id === selectedClaimId);
+  const buttons: PanelButton[] = [];
+  if (selected !== undefined) {
+    embed.description = clip((embed.description ?? '') + '\n\n已选择：**' + clip(selected.label, 80) + '**', 4000);
+    buttons.push({
+      type: 2,
+      style: 1,
+      label: '领取',
+      custom_id: claimActionId(PANEL_ACTION_CLAIM_PICK, selected.id),
+      emoji: { name: '🎫' },
+    });
+    buttons.push({
+      type: 2,
+      style: 4,
+      label: '退还',
+      custom_id: claimActionId(PANEL_ACTION_CLAIM_DROP, selected.id),
+      emoji: { name: '↩️' },
+    });
+  }
+  buttons.push(homeButton(userId));
+  components.push(...actionRow(buttons));
+  return { embeds: [embed], components };
 }
 
 export function buildResultView(message: string, ok: boolean, userId: string): PanelPayload {

@@ -48,6 +48,7 @@ import { createAchievementService, type AchievementService } from './achievement
 import { AchievementStore } from '../workers/db/achievement-store';
 import { createChannelClient } from '../workers/gateway/channel-rest';
 import { getGuildMember, grantGuildRole, listGuildRoles, removeGuildRole } from '../workers/discord/role-rest';
+import { publishClaimPanel } from '../workers/discord/claim-panel';
 import { syncDiscordCommands } from './discord/register-commands';
 import { resolveQqCredentials, type QqCredentials } from './qq/credentials';
 import { createQqGateway, type QqGateway } from './qq';
@@ -315,6 +316,15 @@ function createRequestHandlers(
     music: music ?? undefined,
     // 成就 / 雪花：后台 CRUD 与聊天工具共用同一个 AchievementPort
     achievements: achievements ?? undefined,
+    // 领取面板发布：一条常驻消息列该服全部上架的领取配置；claimId 只用来确认这条配置还在
+    publishClaimPanel:
+      achievements === null
+        ? undefined
+        : async (guildId, channelId, claimId) => {
+            const claims = await achievements.listClaims(guildId);
+            if (!claims.some((claim) => claim.id === claimId)) throw new Error('找不到这条领取配置。');
+            return publishClaimPanel({ botToken: env.DISCORD_BOT_TOKEN, fetch: runtimeFetch }, channelId, claims);
+          },
     // §62：后台删单条短期记忆时，先把 Discord 里那条删掉；没配 token 时它自己回一句原因
     pruneDiscordMessage: (row) => {
       const target: PruneTarget = { channelId: row.channelId ?? '', role: row.role, content: row.content };

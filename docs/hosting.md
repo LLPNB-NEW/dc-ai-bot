@@ -9,9 +9,9 @@
 - 公网地址：**现役是家里那台机器 + 域名 `dcai.lpanb.com`**，A 记录由 cron 脚本跟住家用动态 IP（现役形态见 §14.0）。§12–§14.1 里的「EC2 + 弹性 IP/动态 IP 定时器」是 2026-10-27 那一轮的历史记录，实例已退役。
 - 数据：一个 SQLite 文件 `./data/dc-ai-bot.sqlite3`（成就、雪花、签到、抽奖、商店与身份组发放记录也在这里）；如果启用了语音房点歌，收藏歌单也在 SQLite 里（老的 `./data/music-playlists.json` 首次启动自动导入并改名为 `.imported`），另有按服务器存的房间配置 `./data/music-settings.json`（默认频道与随机/循环）；如果用过后台扫码登录，还有 `./data/qq-music-cookie.json`（权限 600，别提交）。网关不落盘任何东西，重启即全新 IDENTIFY。
 - 附属服务：`pg-relay`（Gemini playground 执行器接入层，独立 compose 项目 `/opt/pg-relay`）。
-- 门牌：`GATEWAY_BUILD = 'music-clear-2'`（`src/workers/gateway/engine.ts:152`）。日志里看到
-  `[node] listening on :8787 db=... build=music-clear-2` 与 `[gateway] node host started build=music-clear-2` 才算这一版在跑。
-  现版为 `music-clear-2`：聊天里说「把待播队列清空」不再靠模型自觉——原话命中「清空 + 队列」而模型给了 `stop`、给了 `play`/`playlist`、或干脆没调音乐工具时，都会按原话改判成清空队列（只清待播，当前这首继续，`docs/architecture.md` §101.7）；上一版 `music-clear-1`：后台「音乐」页多了「清空队列」按钮，聊天里也能说「清空队列再放这个歌单」，线上预设「点歌」段补了 `clear`/`replace`/`priority` 三行；再上一版 `music-rooms-1` 让后台「音乐」页列出 bot 已加入的服务器，逐台启用并各选一个默认频道，每台服务器有独立的语音连接、播放队列与随机/循环设置，可同时多服放歌；`DISCORD_VOICE_GUILD_ID` / `DISCORD_VOICE_CHANNEL_ID` 从必填降为「首次启动给那一间播种」，停用后重启不会被加回来，两个都可空。没有新迁移，总数仍 51（`0046`–`0051`）。上一版 `music-store-1`：收藏歌单从 `/data/music-playlists.json` 搬进 SQLite（迁移 `0051`，两张表，同名歌单与重复曲目由唯一索引拒绝），老文件首次启动自动导入后改名 `.imported`。上一版 `bot-names-2`：普通消息和 `/chat` 斜杠命令都能拿到当前服务器名与频道名；有预设段时身份块仍按 §52 整段省略，但地点块单独保留；没有预设段时地点只出现在身份块里，不重复追加；上下文工具模式的地点块放在很短的 `system` 天头，避免长记忆把 `context` 描述体顶到上游截断后模型看不到。没有新迁移，迁移总数仍是 50（`0046`–`0050`）。上一版 `bot-names-1`：普通消息和 `/chat` 都能拿到名字，地点块只在 `context` 描述体与普通模式 system 里。再上一版 `summary-unlimited-1`：后台「摘要」页保存正文取消 8000 字上限，`trim()` 后非空即可，存多少原样注入多少；连续总结仍是每批 500 条、页面自动接力，不是总量上限。再上一版 `music-search-1`：QQ 音乐搜索端点 `client_search_cp` 已失效（正常请求也回 HTTP 500），改用 `search_for_qq_cp`，返回仍是同一份 `data.song.list`，点歌与歌单搜索恢复。再上一版 `music-queue-1`：语音房点歌支持「插队到下一首」——当前歌继续播完，新歌或整份歌单排到它后面；单曲循环下插队歌只播一次，播完回到原来的循环。聊天里说「插队」「优先放」「下一首放」时，代码会在模型漏参数时补 `priority=true`；后台音乐页也有「插队到下一首」勾选。再上一版 `achievement-4`：后台可以给每个成就填「解锁条件说明」，玩家只在成就解锁后看到这句话；未解锁成就仍只保留「以后突然解锁」的惊喜，不展示名称或条件。再上一版 `achievement-3` 只显示已解锁成就的名称与日期，聊天里的成就状态也只报「已解锁 N 个」；再上一版 `achievement-2` 把五个成就命令合并成一个 `/xiaoxue` 面板，面板标题、简介、页脚、五个按钮的显示/文字/顺序都能在后台「成就」页调整；再上一版 `achievement-1` 加入成就、签到雪花、抽奖、身份组商店与五个命令。语音房点歌、随机/循环、扫码登录、QQ/收藏歌单都保留；音乐模式仍存 `./data/music-settings.json`，成就与雪花全在 SQLite。更早版本：`music-natural-7`（随机歌单漏 `shuffle` 的兜底）、`music-natural-6`（随机/单曲循环/列表循环）、`music-natural-5`（修复网关自己创建的 `ChatService` 没拿到音乐端口）、`music-natural-4`（把点歌判断规则从代码移到预设）、`music-natural-3`（手机 QQ 扫码登录）、`music-natural-2`（自然语言点歌）、`music-natural-1`、`voice-music-2`（硬命令「点歌」）。
+- 门牌：`GATEWAY_BUILD = 'role-claims-1'`（`src/workers/gateway/engine.ts:152`）。日志里看到
+  `[node] listening on :8787 db=... build=role-claims-1` 与 `[gateway] node host started build=role-claims-1` 才算这一版在跑。
+  现版为 `role-claims-1`：后台「成就」页多了「领取」分区，可配可领取的身份组（门槛、名额、期限、排序、上下架）；`/xiaoxue` 面板多了「领身份组」，还能把一条常驻领取消息发到指定频道，玩家点下拉选身份组后领取或自助退还，退还立刻释放名额；同一身份组每人只能有一条有效领取，名额靠 `INSERT ... SELECT` 兜底、并发抢最后一名不会超卖。有新迁移 `0052_role_claims.sql`（重建 `role_grants` 以加入 `claim` 来源、新增 `role_claims`），迁移总数 52（`docs/architecture.md` §102）。上一版 `music-clear-2`：聊天里说「把待播队列清空」不再靠模型自觉——原话命中「清空 + 队列」而模型给了 `stop`、给了 `play`/`playlist`、或干脆没调音乐工具时，都会按原话改判成清空队列（只清待播，当前这首继续，`docs/architecture.md` §101.7）；上一版 `music-clear-1`：后台「音乐」页多了「清空队列」按钮，聊天里也能说「清空队列再放这个歌单」，线上预设「点歌」段补了 `clear`/`replace`/`priority` 三行；再上一版 `music-rooms-1` 让后台「音乐」页列出 bot 已加入的服务器，逐台启用并各选一个默认频道，每台服务器有独立的语音连接、播放队列与随机/循环设置，可同时多服放歌；`DISCORD_VOICE_GUILD_ID` / `DISCORD_VOICE_CHANNEL_ID` 从必填降为「首次启动给那一间播种」，停用后重启不会被加回来，两个都可空。没有新迁移，总数仍 51（`0046`–`0051`）。上一版 `music-store-1`：收藏歌单从 `/data/music-playlists.json` 搬进 SQLite（迁移 `0051`，两张表，同名歌单与重复曲目由唯一索引拒绝），老文件首次启动自动导入后改名 `.imported`。上一版 `bot-names-2`：普通消息和 `/chat` 斜杠命令都能拿到当前服务器名与频道名；有预设段时身份块仍按 §52 整段省略，但地点块单独保留；没有预设段时地点只出现在身份块里，不重复追加；上下文工具模式的地点块放在很短的 `system` 天头，避免长记忆把 `context` 描述体顶到上游截断后模型看不到。没有新迁移，迁移总数仍是 50（`0046`–`0050`）。上一版 `bot-names-1`：普通消息和 `/chat` 都能拿到名字，地点块只在 `context` 描述体与普通模式 system 里。再上一版 `summary-unlimited-1`：后台「摘要」页保存正文取消 8000 字上限，`trim()` 后非空即可，存多少原样注入多少；连续总结仍是每批 500 条、页面自动接力，不是总量上限。再上一版 `music-search-1`：QQ 音乐搜索端点 `client_search_cp` 已失效（正常请求也回 HTTP 500），改用 `search_for_qq_cp`，返回仍是同一份 `data.song.list`，点歌与歌单搜索恢复。再上一版 `music-queue-1`：语音房点歌支持「插队到下一首」——当前歌继续播完，新歌或整份歌单排到它后面；单曲循环下插队歌只播一次，播完回到原来的循环。聊天里说「插队」「优先放」「下一首放」时，代码会在模型漏参数时补 `priority=true`；后台音乐页也有「插队到下一首」勾选。再上一版 `achievement-4`：后台可以给每个成就填「解锁条件说明」，玩家只在成就解锁后看到这句话；未解锁成就仍只保留「以后突然解锁」的惊喜，不展示名称或条件。再上一版 `achievement-3` 只显示已解锁成就的名称与日期，聊天里的成就状态也只报「已解锁 N 个」；再上一版 `achievement-2` 把五个成就命令合并成一个 `/xiaoxue` 面板，面板标题、简介、页脚、五个按钮的显示/文字/顺序都能在后台「成就」页调整；再上一版 `achievement-1` 加入成就、签到雪花、抽奖、身份组商店与五个命令。语音房点歌、随机/循环、扫码登录、QQ/收藏歌单都保留；音乐模式仍存 `./data/music-settings.json`，成就与雪花全在 SQLite。更早版本：`music-natural-7`（随机歌单漏 `shuffle` 的兜底）、`music-natural-6`（随机/单曲循环/列表循环）、`music-natural-5`（修复网关自己创建的 `ChatService` 没拿到音乐端口）、`music-natural-4`（把点歌判断规则从代码移到预设）、`music-natural-3`（手机 QQ 扫码登录）、`music-natural-2`（自然语言点歌）、`music-natural-1`、`voice-music-2`（硬命令「点歌」）。
 
 ## 0 开工前必须知道的四件事
 
@@ -130,7 +130,7 @@ chmod 600 .env
 剩下的非 secret 项按默认即可：`PORT=8787`、`DB_PATH=/data/dc-ai-bot.sqlite3`、
 `SITE_ADDRESS=example.com`、`ACME_EMAIL=<你的邮箱>`（必填，邮箱留空会让 Caddyfile 的全局块解析失败）。
 
-**语音回复是可选功能**：现行（`music-clear-2`）TTS / 音乐 / 音效 / 变声四个模型仍都可在「语音」页修改，空串回落内置默认；详细契约见 `docs/architecture.md` §90。
+**语音回复是可选功能**：现行（`role-claims-1`）TTS / 音乐 / 音效 / 变声四个模型仍都可在「语音」页修改，空串回落内置默认；详细契约见 `docs/architecture.md` §90。
 
 **语音房点歌也是可选的**，而且只支持自托管 Node（Workers 没有 UDP 与原生语音库）。两个 Discord ID 都可空：都填时首次启动给那一间播种（之后可在后台逐台启用/停用），都不填则一间都不启用，启动日志会提示去后台「音乐」页选择服务器，不影响聊天：
 
@@ -146,7 +146,7 @@ chmod 600 .env
 
 后台「音乐」页最上面是「QQ 音乐登录」：点「扫码登录 QQ 音乐」，用手机 QQ 扫二维码并在手机上确认，成功后 Cookie 会自动写到 `/data/qq-music-cookie.json`（600），同时立即生效，不用重启。二维码约 3 分钟有效；换账号重新扫即可。Cookie 文件优先于 `.env` 里的 `QQ_MUSIC_COOKIE`，所以扫码成功后不需要再手工改 `.env`；不想用扫码时仍可按上表手工填。
 
-**成就与雪花是内置功能**，不需要环境变量；后台「成就」页顶部填服务器 ID 就能按 guild 配置。给身份组需要在 Discord 服务器设置里把 bot 的角色拖到目标角色之上，并授予「管理身份组」（Manage Roles）；bot 不能发放 `@everyone` 或高于自己最高角色的身份组，后台角色列表会把这类标成不可管理。玩家只需输入 `/xiaoxue`（仅自己可见），在面板里点「签到」「我的资料」「成就」「抽奖」「商店」；商店是先选商品、看详情、再确认购买，避免误扣雪花。聊天里可以让 bot 查雪花/成就/商店与签到，但不能替你抽奖或购买。面板总开关、标题、简介、页脚、按钮文字与顺序都在后台「成就」页的「成就面板」区调整；关掉总开关后 `/xiaoxue` 只回一句管理员已关闭。期限身份组每 10 分钟清扫一次，进程停机期间不摘除。契约与已知边界见 `docs/architecture.md` §97。
+**成就与雪花是内置功能**，不需要环境变量；后台「成就」页顶部填服务器 ID 就能按 guild 配置。给身份组需要在 Discord 服务器设置里把 bot 的角色拖到目标角色之上，并授予「管理身份组」（Manage Roles）；bot 不能发放 `@everyone` 或高于自己最高角色的身份组，后台角色列表会把这类标成不可管理。玩家只需输入 `/xiaoxue`（仅自己可见），在面板里点「签到」「我的资料」「成就」「抽奖」「商店」「领身份组」；商店是先选商品、看详情、再确认购买，避免误扣雪花。聊天里可以让 bot 查雪花/成就/商店与签到，但不能替你抽奖或购买。面板总开关、标题、简介、页脚、按钮文字与顺序都在后台「成就」页的「成就面板」区调整（默认六个按钮，每行五个、折成两行）；关掉总开关后 `/xiaoxue` 只回一句管理员已关闭。期限身份组每 10 分钟清扫一次，进程停机期间不摘除。领取身份组在后台上架并配门槛/名额/期限后，玩家可在面板「领取」分区或频道里那条常驻领取消息里自助领、自助退（退还会释放名额）；同一条配置每人只能有一条有效领取，到期随同一套清扫摘除。契约与已知边界见 `docs/architecture.md` §97 与 §102。
 
 镜像已装 `ffmpeg`，`@discordjs/voice` 从 runner 的 `node_modules` 解析（构建时 external，不能内联原生 DAVE 模块）。语音网关 WebSocket 也必须经代理：compose 给 bot 注入的 `HTTPS_PROXY`/`HTTP_PROXY` 就是它用的地址，`src/node/music/ws-proxy.ts` 会让 `ws` 走同一个代理；不要删这两个变量。契约与已知边界见 `docs/architecture.md` §96。
 
@@ -236,9 +236,9 @@ docker compose logs -f bot
 正常启动依次出现（顺序固定）：
 
 ```text
-[node] 迁移检查完成 applied=0 skipped=51
-[node] listening on :8787 db=/data/dc-ai-bot.sqlite3 build=music-clear-2 web=/app/dist/web/
-[gateway] node host started build=music-clear-2
+[node] 迁移检查完成 applied=0 skipped=52
+[node] listening on :8787 db=/data/dc-ai-bot.sqlite3 build=role-claims-1 web=/app/dist/web/
+[gateway] node host started build=role-claims-1
 [gateway] IDENTIFY intents=37376 → wss://gateway.discord.gg/?v=10&encoding=json
 gateway HELLO heartbeat_interval=41250ms → IDENTIFY(op2) intents=37376
 ```
@@ -255,11 +255,11 @@ gateway HELLO heartbeat_interval=41250ms → IDENTIFY(op2) intents=37376
 
 历史版本的部署包、备份与生产回执不随仓库发布。
 
-- 现版迁移总数 51（`0046_achievements.sql`、`0047_wallet_checkin.sql`、`0048_gacha_shop.sql`、`0049_achievement_panel.sql`、`0050_achievement_condition_description.sql`、`0051_music_playlists.sql`）；生产部署与回执不随仓库发布。从 50 个迁移的库升级会先多 `迁移已执行：0051_music_playlists.sql` 与 `applied=1 skipped=50`，再重启就是 `applied=0 skipped=51`；同一档会看到 `[music] 旧收藏歌单已导入 N 份`，那是 `/data/music-playlists.json` 搬进库里的一次性导入。
+- 现版迁移总数 52（`0046_achievements.sql`、`0047_wallet_checkin.sql`、`0048_gacha_shop.sql`、`0049_achievement_panel.sql`、`0050_achievement_condition_description.sql`、`0051_music_playlists.sql`、`0052_role_claims.sql`）；生产部署与回执不随仓库发布。从 50 个迁移的库升级会先多 `迁移已执行：0051_music_playlists.sql` 与 `applied=1 skipped=50`，再重启就是 `applied=0 skipped=51`；同一档会看到 `[music] 旧收藏歌单已导入 N 份`，那是 `/data/music-playlists.json` 搬进库里的一次性导入。从 51 个迁移的库升级会先多 `迁移已执行：0052_role_claims.sql` 与 `applied=1 skipped=51`，再重启就是 `applied=0 skipped=52`；`0052` 重建 `role_grants` 以放宽 `source` 的 CHECK（全量拷行，不丢历史发放记录），并新建 `role_claims` 与「每人一条有效领取」的部分唯一索引。
 - `0041_voice_quote_only.sql` 给 `voice_settings` 加 `quote_only INTEGER NOT NULL DEFAULT 1`（1 = 只念引号台词，默认；0 = 整段照念，旧库不回填），见 `docs/architecture.md` §88。
 - `0040_summary_model.sql` 建单行表 `summary_model`（`id INTEGER PRIMARY KEY CHECK (id = 1)` 加 `provider` / `model` / `updated_at`），存摘要与补记要用的全局模型；没有配置行时摘要走聊天路由，见 `docs/architecture.md` §86。
 - `0039_message_platform.sql` 给 `messages` 加 `platform` / `platform_kind`（TEXT NOT NULL DEFAULT ''）：老行空串表示没记录，摘要不补猜；新行由 QQ / Discord 入口写入平台，见 `docs/architecture.md` §85。
-- 现版标记是 `build=music-clear-2`；上一版 `music-clear-1`，再上一版 `music-rooms-1`，再上一版 `music-store-1`，再上一版 `bot-names-2`，再上一版 `bot-names-1`，再上一版 `summary-unlimited-1`，再上一版 `music-search-1`，再上一版 `music-queue-1`，再上一版 `achievement-4`，再上一版 `achievement-3`，再上一版 `achievement-2`，再上一版 `achievement-1`，再上一版 `music-natural-7`，再上一版 `music-natural-6`，再上一版 `music-natural-5`，再上一版 `music-natural-4`，再上一版 `music-natural-3`，再上一版 `music-natural-2`，再上一版 `music-natural-1`，再上一版 `voice-music-2`，再上一版 `commands-prune-2`；迁移总数 51（`0051_music_playlists.sql` 已应用）；门牌的索引、发版同步清单与已知漂移见 `docs/architecture.md` §99。
+- 现版标记是 `build=role-claims-1`；上一版 `music-clear-2`，再上一版 `music-clear-1`，再上一版 `music-rooms-1`，再上一版 `music-store-1`，再上一版 `bot-names-2`，再上一版 `bot-names-1`，再上一版 `summary-unlimited-1`，再上一版 `music-search-1`，再上一版 `music-queue-1`，再上一版 `achievement-4`，再上一版 `achievement-3`，再上一版 `achievement-2`，再上一版 `achievement-1`，再上一版 `music-natural-7`，再上一版 `music-natural-6`，再上一版 `music-natural-5`，再上一版 `music-natural-4`，再上一版 `music-natural-3`，再上一版 `music-natural-2`，再上一版 `music-natural-1`，再上一版 `voice-music-2`，再上一版 `commands-prune-2`；迁移总数 52（`0052_role_claims.sql` 已应用）；门牌的索引、发版同步清单与已知漂移见 `docs/architecture.md` §99。
 - **用 Windows 侧的 `git archive` 打包上传时，必须先 `git -c core.autocrlf=false archive`**：`core.autocrlf=true` 的检出会让 archive 把 LF 翻成 CRLF，`*.sh` 的 shebang 变成 `#!/usr/bin/env bash\r`，systemd 启动报 `env: $'bash\r': No such file or directory`（退出码 127），脚本一行都不执行、请求文件也不会被消费。仓库根的 `.gitattributes` 已把 `*.sh`/`*.service`/`*.timer` 钉成 `eol=lf`。
 
 **健康检查**：`bot` 的 8787 只在 compose 网络里，**没有发布到宿主机**，所以 `curl http://127.0.0.1:8787`
@@ -442,7 +442,7 @@ https://example.com/interactions
 ```bash
 docker compose logs --tail=50 bot | grep -E '\[node\]|\[gateway\]'
 #   [gateway] IDENTIFY ...          连上了
-#   [gateway] node host started build=music-clear-2   心跳在跳、门牌是这一版
+#   [gateway] node host started build=role-claims-1   心跳在跳、门牌是这一版
 ```
 
 然后在 Discord 里：发一条普通消息（应回复）、跑一次 `/model view:true` 或 `/help`（HTTP 入口通）、

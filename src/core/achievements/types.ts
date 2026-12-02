@@ -31,7 +31,7 @@ export interface AchievementCondition {
   key?: string;
 }
 
-export const ACHIEVEMENT_PANEL_FEATURES = ['checkin', 'profile', 'achievements', 'gacha', 'shop'] as const;
+export const ACHIEVEMENT_PANEL_FEATURES = ['checkin', 'profile', 'achievements', 'gacha', 'shop', 'claim'] as const;
 
 export type AchievementPanelFeature = (typeof ACHIEVEMENT_PANEL_FEATURES)[number];
 
@@ -62,6 +62,7 @@ export const DEFAULT_ACHIEVEMENT_PANEL: AchievementPanelConfig = {
     { feature: 'achievements', label: '成就', enabled: true, order: 20 },
     { feature: 'gacha', label: '抽奖', enabled: true, order: 30 },
     { feature: 'shop', label: '商店', enabled: true, order: 40 },
+    { feature: 'claim', label: '领身份组', enabled: true, order: 50 },
   ],
 };
 
@@ -180,7 +181,7 @@ export interface ShopItemInput {
   sort: number;
 }
 
-export type RoleGrantSource = 'achievement' | 'gacha' | 'shop' | 'manual';
+export type RoleGrantSource = 'achievement' | 'gacha' | 'shop' | 'claim' | 'manual';
 export type RoleGrantStatus = 'pending' | 'granted' | 'failed' | 'revoked' | 'expired';
 
 export interface RoleGrant {
@@ -197,6 +198,54 @@ export interface RoleGrant {
   error: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 领取身份组能用的门槛；none 表示不设条件，其余复用成就条件里的进度字段。 */
+export const ROLE_CLAIM_CONDITION_TYPES = [
+  'none',
+  'messages',
+  'member_days',
+  'has_role',
+  'checkin_count',
+  'snowflakes_earned',
+] as const;
+
+export type RoleClaimConditionType = (typeof ROLE_CLAIM_CONDITION_TYPES)[number];
+
+/** 一个可领取的身份组：和商店同形状，但不花雪花，且有「每人一份 + 可自助退还」的语义。 */
+export interface RoleClaim {
+  id: string;
+  guildId: string;
+  roleId: string;
+  label: string;
+  description: string;
+  conditionType: RoleClaimConditionType;
+  /** has_role 时是身份组 ID；其他条件留空。 */
+  conditionKey: string;
+  conditionValue: number;
+  /** null = 不限名额；名额按 pending + granted 计。 */
+  capacity: number | null;
+  /** 0 = 永久。 */
+  durationDays: number;
+  enabled: boolean;
+  sort: number;
+  /** 已发放份数，只读；由仓储从 role_grants 统计。 */
+  grantedCount: number;
+  /** 正在发放（pending）份数，同样占名额，只读。 */
+  pendingCount: number;
+}
+
+export interface RoleClaimInput {
+  roleId: string;
+  label: string;
+  description: string;
+  conditionType: RoleClaimConditionType;
+  conditionKey: string;
+  conditionValue: number;
+  capacity: number | null;
+  durationDays: number;
+  enabled: boolean;
+  sort: number;
 }
 
 export interface AchievementUnlock {
@@ -327,6 +376,13 @@ export interface AchievementPort {
   revokeRole(guildId: string, userId: string, roleId: string): Promise<AchievementOutcome>;
   retryRoleGrant(guildId: string, grantId: string): Promise<AchievementOutcome>;
   listRoles(guildId: string): Promise<DiscordRoleInfo[]>;
+
+  listClaims(guildId: string, includeDisabled?: boolean): Promise<RoleClaim[]>;
+  saveClaim(guildId: string, input: RoleClaimInput, id?: string): Promise<RoleClaim>;
+  deleteClaim(guildId: string, id: string): Promise<void>;
+  claimRole(guildId: string, userId: string, claimId: string, displayName?: string): Promise<AchievementOutcome>;
+  dropClaim(guildId: string, userId: string, claimId: string): Promise<AchievementOutcome>;
+  listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]>;
 
   expireRoles(): Promise<number>;
   observeMessage(message: ObservedMessage): Promise<void>;

@@ -115,7 +115,7 @@ export const COMMANDS: readonly DiscordCommandDefinition[] = [
   {
     name: 'xiaoxue',
     type: 1,
-    description: '打开小雪花面板：签到、资料、成就、抽奖、商店',
+    description: '打开小雪花面板：签到、资料、成就、抽奖、商店、领身份组',
   },
 ];
 

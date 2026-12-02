@@ -3,10 +3,13 @@ import {
   DEFAULT_ACHIEVEMENT_CONFIG,
   DEFAULT_ACHIEVEMENT_PANEL,
   type AchievementProfile,
+  type RoleClaim,
 } from '../src/core/achievements/types';
 import { normalizePanelConfig } from '../src/core/achievements/panel';
+import { CLAIM_EMPTY_TEXT, claimPanelMessage, publishClaimPanel } from '../src/workers/discord/claim-panel';
 import {
   buildAchievementsView,
+  buildClaimView,
   buildHomeView,
   buildResultView,
   buildShopDetailView,
@@ -70,6 +73,7 @@ describe('normalizePanelConfig', () => {
       'profile',
       'achievements',
       'gacha',
+      'claim',
     ]);
     expect(panel.buttons[0]).toMatchObject({ label: '小卖部', enabled: false, order: -5 });
     expect(panel.buttons[1]).toMatchObject({ label: '打卡', order: 5 });
@@ -132,5 +136,141 @@ describe('panel views', () => {
       itemId: 'shop-1',
     });
     expect(parsePanelCustomId('bad')).toBeNull();
+  });
+});
+
+const CLAIM: RoleClaim = {
+  id: 'claim-1',
+  guildId: 'guild-1',
+  roleId: 'role-1',
+  label: '猫娘',
+  description: '换一个身份组',
+  conditionType: 'messages',
+  conditionKey: '',
+  conditionValue: 50,
+  capacity: 3,
+  durationDays: 30,
+  enabled: true,
+  sort: 0,
+  grantedCount: 1,
+  pendingCount: 0,
+};
+
+describe('领取身份组视图', () => {
+  it('主面板 6 个默认按钮折成两行，claim 不再被切掉', () => {
+    const view = buildHomeView(DEFAULT_ACHIEVEMENT_CONFIG, PROFILE, 'user-1');
+    const labels = (view.components ?? []).flatMap((row) =>
+      row.components.map((item) => ('label' in item ? item.label : '')),
+    );
+    expect(labels).toEqual(['签到', '我的资料', '成就', '抽奖', '商店', '领身份组']);
+    expect(view.components).toHaveLength(2);
+  });
+
+  it('下拉只列上架项，description 是「门槛 · 名额」', () => {
+    const payload = claimPanelMessage([CLAIM, { ...CLAIM, id: 'claim-2', label: '下架项', enabled: false }]);
+    const row = payload.components[0];
+    if (row === undefined) throw new Error('缺少领取动作行');
+    const select = row.components[0];
+    if (select === undefined || select.type !== 3) throw new Error('缺少领取下拉');
+    expect(select.custom_id).toBe('xiaoxue:claim-select');
+    expect(select.options.map((option) => option.label)).toEqual(['猫娘']);
+    expect(select.options[0]?.description).toBe('发言 50 条 · 还剩 2 个名额');
+  });
+
+  it('没有配置时只留一句空态文案，动作行整段消失', () => {
+    const payload = claimPanelMessage([]);
+    expect(payload.embeds[0]?.description).toBe(CLAIM_EMPTY_TEXT);
+    expect(payload.components).toEqual([]);
+
+    const view = buildClaimView([], 'user-1');
+    expect(view.embeds?.[0]?.description).toBe(CLAIM_EMPTY_TEXT);
+    const labels = (view.components ?? []).flatMap((row) =>
+      row.components.map((item) => ('label' in item ? item.label : '')),
+    );
+    expect(labels).toEqual(['返回面板']);
+  });
+
+  it('超过 25 项按 sort 截断，并在文案里说明', () => {
+    const many = Array.from({ length: 26 }, (_, index) => ({
+      ...CLAIM,
+      id: 'claim-' + String(index),
+      label: '身份组 ' + String(index),
+      sort: index,
+    }));
+    const payload = claimPanelMessage(many);
+    const row = payload.components[0];
+    if (row === undefined) throw new Error('缺少领取动作行');
+    const select = row.components[0];
+    if (select === undefined || select.type !== 3) throw new Error('缺少领取下拉');
+    expect(select.options).toHaveLength(25);
+    expect(select.options[24]?.label).toBe('身份组 24');
+    expect(payload.embeds[0]?.description).toContain('没显示');
+  });
+
+  it('领取 / 退还按钮的 custom_id 不绑人，可往返解析', () => {
+    const view = buildClaimView([CLAIM], 'user-1', 'claim-1');
+    const lastRow = view.components?.at(-1);
+    expect(lastRow?.components.map((item) => item.custom_id)).toEqual([
+      'xiaoxue:claim-pick:claim-1',
+      'xiaoxue:claim-drop:claim-1',
+      'xiaoxue:home:user-1',
+    ]);
+    expect(view.embeds?.[0]?.description).toContain('已选择');
+    expect(parsePanelCustomId('xiaoxue:claim-pick:claim-1')).toEqual({
+      action: 'claim-pick',
+      userId: '',
+      itemId: 'claim-1',
+    });
+    expect(parsePanelCustomId('xiaoxue:claim-drop:claim-1')).toEqual({
+      action: 'claim-drop',
+      userId: '',
+      itemId: 'claim-1',
+    });
+    expect(parsePanelCustomId('xiaoxue:claim-select')).toEqual({
+      action: 'claim-select',
+      userId: '',
+      itemId: '',
+    });
+    expect(parsePanelCustomId('xiaoxue:claim-pick:')).toBeNull();
+    expect(parsePanelCustomId('xiaoxue:claim-select:user-1')).toBeNull();
+  });
+
+  it('publishClaimPanel 用 bot token 直发频道消息并回消息 id', async () => {
+    const seen: { url: string; init?: RequestInit }[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), init });
+      return new Response(JSON.stringify({ id: 'msg-9' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const id = await publishClaimPanel(
+      { botToken: ' bot-token ', apiBase: 'https://discord.test/api/v10/', fetch: fetchImpl },
+      'channel-1',
+      [CLAIM],
+    );
+    expect(id).toBe('msg-9');
+    expect(seen[0]?.url).toBe('https://discord.test/api/v10/channels/channel-1/messages?wait=true');
+    expect(seen[0]?.init?.method).toBe('POST');
+    const headers = seen[0]?.init?.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bot bot-token');
+    const body = JSON.parse(String(seen[0]?.init?.body)) as {
+      embeds: { title: string }[];
+      components: unknown[];
+      allowed_mentions: { parse: string[] };
+    };
+    expect(body.embeds[0]?.title).toBe('领取身份组');
+    expect(body.components).toHaveLength(1);
+    expect(body.allowed_mentions).toEqual({ parse: [] });
+
+    const failing = (async () => new Response('nope', { status: 500 })) as typeof fetch;
+    await expect(publishClaimPanel({ botToken: 'token', fetch: failing }, 'channel-1', [])).rejects.toThrow(
+      'discord HTTP 500',
+    );
+    const noId = (async () => new Response('{}', { status: 200 })) as typeof fetch;
+    await expect(publishClaimPanel({ botToken: 'token', fetch: noId }, 'channel-1', [])).rejects.toThrow(
+      '没有返回消息 id',
+    );
   });
 });

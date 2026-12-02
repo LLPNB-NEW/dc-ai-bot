@@ -4895,7 +4895,7 @@ export interface AchievementCondition {
   key?: string;
 }
 
-export type AchievementPanelFeature = 'checkin' | 'profile' | 'achievements' | 'gacha' | 'shop';
+export type AchievementPanelFeature = 'checkin' | 'profile' | 'achievements' | 'gacha' | 'shop' | 'claim';
 
 export const ACHIEVEMENT_PANEL_FEATURES: AchievementPanelFeature[] = [
   'checkin',
@@ -4903,6 +4903,7 @@ export const ACHIEVEMENT_PANEL_FEATURES: AchievementPanelFeature[] = [
   'achievements',
   'gacha',
   'shop',
+  'claim',
 ];
 
 export const ACHIEVEMENT_PANEL_FEATURE_LABELS: Record<AchievementPanelFeature, string> = {
@@ -4911,6 +4912,7 @@ export const ACHIEVEMENT_PANEL_FEATURE_LABELS: Record<AchievementPanelFeature, s
   achievements: '成就',
   gacha: '抽奖',
   shop: '商店',
+  claim: '领身份组',
 };
 
 export interface AchievementPanelButton {
@@ -4939,6 +4941,7 @@ export const DEFAULT_ACHIEVEMENT_PANEL: AchievementPanelConfig = {
     { feature: 'achievements', label: '成就', enabled: true, order: 20 },
     { feature: 'gacha', label: '抽奖', enabled: true, order: 30 },
     { feature: 'shop', label: '商店', enabled: true, order: 40 },
+    { feature: 'claim', label: '领身份组', enabled: true, order: 50 },
   ],
 };
 
@@ -5031,6 +5034,52 @@ export interface ShopItem {
 }
 
 export type ShopInput = Omit<ShopItem, 'id' | 'guildId'>;
+
+// §97 身份组领取：字段与 src/core/achievements/types.ts 的 RoleClaim / RoleClaimInput 一一对应。
+export type RoleClaimConditionType =
+  | 'none'
+  | 'messages'
+  | 'member_days'
+  | 'has_role'
+  | 'checkin_count'
+  | 'snowflakes_earned';
+
+export const ROLE_CLAIM_CONDITION_TYPES: RoleClaimConditionType[] = [
+  'none',
+  'messages',
+  'member_days',
+  'has_role',
+  'checkin_count',
+  'snowflakes_earned',
+];
+
+export const ROLE_CLAIM_CONDITION_LABELS: Record<RoleClaimConditionType, string> = {
+  none: '无门槛',
+  messages: '总发言数',
+  member_days: '入群天数',
+  has_role: '已有身份组',
+  checkin_count: '签到次数',
+  snowflakes_earned: '累计获得雪花',
+};
+
+export interface RoleClaim {
+  id: string;
+  guildId: string;
+  roleId: string;
+  label: string;
+  description: string;
+  conditionType: RoleClaimConditionType;
+  conditionKey: string;
+  conditionValue: number;
+  capacity: number | null;
+  durationDays: number;
+  enabled: boolean;
+  sort: number;
+  grantedCount: number;
+  pendingCount: number;
+}
+
+export type RoleClaimInput = Omit<RoleClaim, 'id' | 'guildId' | 'grantedCount' | 'pendingCount'>;
 
 export interface AchievementOverview {
   config: AchievementConfig;
@@ -5386,6 +5435,59 @@ function toAchievementRoleGrant(raw: unknown): AchievementRoleGrant | null {
   return grant;
 }
 
+// 归一化上限照 src/core/achievements/claim.ts 抄：坏形状只让这一行回落到默认值，别让列表整块炸掉。
+const ROLE_CLAIM_VALUE_MAX = 1_000_000;
+const ROLE_CLAIM_CAPACITY_MAX = 100_000;
+const ROLE_CLAIM_DURATION_MAX_DAYS = 3650;
+const ROLE_CLAIM_SORT_MAX = 1_000_000;
+
+function toRoleClaimConditionType(raw: unknown): RoleClaimConditionType {
+  for (const type of ROLE_CLAIM_CONDITION_TYPES) {
+    if (type === raw) return type;
+  }
+  return 'none';
+}
+
+function clampClaimInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const value = toFiniteNumber(raw);
+  if (value === undefined) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function toRoleClaim(raw: unknown): RoleClaim | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  const conditionType = toRoleClaimConditionType(source.conditionType);
+  const capacity = toFiniteNumber(source.capacity);
+  return {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    roleId: toNonEmptyString(source.roleId) ?? '',
+    label: toNonEmptyString(source.label) ?? '',
+    description: toNonEmptyString(source.description) ?? '',
+    conditionType,
+    conditionKey: conditionType === 'has_role' ? (toNonEmptyString(source.conditionKey) ?? '') : '',
+    conditionValue: clampClaimInt(source.conditionValue, 0, 0, ROLE_CLAIM_VALUE_MAX),
+    capacity: capacity === undefined ? null : clampClaimInt(capacity, 0, 0, ROLE_CLAIM_CAPACITY_MAX),
+    durationDays: clampClaimInt(source.durationDays, 0, 0, ROLE_CLAIM_DURATION_MAX_DAYS),
+    enabled: toAchievementFlag(source.enabled, true),
+    sort: clampClaimInt(source.sort, 0, -ROLE_CLAIM_SORT_MAX, ROLE_CLAIM_SORT_MAX),
+    grantedCount: clampClaimInt(source.grantedCount, 0, 0, Number.MAX_SAFE_INTEGER),
+    pendingCount: clampClaimInt(source.pendingCount, 0, 0, Number.MAX_SAFE_INTEGER),
+  };
+}
+
+function toRoleClaims(raw: unknown): RoleClaim[] {
+  if (!Array.isArray(raw)) return [];
+  const claims: RoleClaim[] = [];
+  for (const entry of raw) {
+    const claim = toRoleClaim(entry);
+    if (claim !== null) claims.push(claim);
+  }
+  return claims;
+}
+
 function toAchievementLedgerEntry(raw: unknown): AchievementLedgerEntry {
   const source = toRecord(raw);
   return {
@@ -5593,6 +5695,76 @@ export async function retryRoleGrant(guildId: string, grantId: string): Promise<
     { guildId },
   );
   return toNonEmptyString(payload.message) ?? '已重新提交发放';
+}
+
+export async function fetchRoleClaims(guildId: string): Promise<RoleClaim[]> {
+  const payload = await request<Record<string, unknown>>(
+    'GET',
+    '/api/achievements/claims?guildId=' + encodeURIComponent(guildId),
+  );
+  return toRoleClaims(payload.claims);
+}
+
+export async function createRoleClaim(guildId: string, input: RoleClaimInput): Promise<void> {
+  await request<Record<string, unknown>>('POST', '/api/achievements/claims', { guildId, ...input });
+}
+
+export async function updateRoleClaim(id: string, guildId: string, input: RoleClaimInput): Promise<void> {
+  await request<Record<string, unknown>>('PUT', '/api/achievements/claims/' + encodeURIComponent(id), {
+    guildId,
+    ...input,
+  });
+}
+
+export async function deleteRoleClaim(id: string, guildId: string): Promise<void> {
+  await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/achievements/claims/' + encodeURIComponent(id) + '?guildId=' + encodeURIComponent(guildId),
+  );
+}
+
+export async function fetchRoleClaimRecords(
+  id: string,
+  guildId: string,
+  limit = 50,
+): Promise<AchievementRoleGrant[]> {
+  const payload = await request<Record<string, unknown>>(
+    'GET',
+    '/api/achievements/claims/' +
+      encodeURIComponent(id) +
+      '/records?guildId=' +
+      encodeURIComponent(guildId) +
+      '&limit=' +
+      encodeURIComponent(String(limit)),
+  );
+  if (!Array.isArray(payload.records)) return [];
+  const records: AchievementRoleGrant[] = [];
+  for (const entry of payload.records) {
+    const record = toAchievementRoleGrant(entry);
+    if (record !== null) records.push(record);
+  }
+  return records;
+}
+
+export async function revokeRoleClaimGrant(id: string, guildId: string, userId: string): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/claims/' + encodeURIComponent(id) + '/revoke',
+    { guildId, userId },
+  );
+  const message = toNonEmptyString(payload.message);
+  if (payload.ok === false) throw new Error(message ?? '撤销领取失败');
+  return message ?? '已撤销领取';
+}
+
+/** 把领取面板发到频道；返回 Discord 消息 id，空串表示服务端没带回来。 */
+export async function publishRoleClaim(id: string, guildId: string, channelId: string): Promise<string> {
+  const payload = await request<Record<string, unknown>>(
+    'POST',
+    '/api/achievements/claims/' + encodeURIComponent(id) + '/publish',
+    { guildId, channelId },
+  );
+  return toNonEmptyString(payload.messageId) ?? '';
 }
 
 export async function pushAchievementProgress(input: AchievementProgressInput): Promise<string> {

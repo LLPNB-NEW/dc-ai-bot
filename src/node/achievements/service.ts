@@ -24,6 +24,8 @@ import {
   type GachaItemInput,
   type GachaKind,
   type ObservedMessage,
+  type RoleClaim,
+  type RoleClaimInput,
   type RoleGrant,
   type ShopItem,
   type ShopItemInput,
@@ -37,6 +39,7 @@ import {
 } from '../../core/achievements/conditions';
 import { checkInReward, computeCheckIn, safeTimeZone } from '../../core/achievements/checkin';
 import { normalizePanelConfig } from '../../core/achievements/panel';
+import { claimBlockedReason, normalizeRoleClaimInput } from '../../core/achievements/claim';
 import { gachaKindLabel, planGachaRoll } from '../../core/achievements/gacha';
 import {
   AchievementStore,
@@ -86,6 +89,10 @@ function isSnowflake(value: string): boolean {
 
 function nowIso(ms: number): string {
   return new Date(ms).toISOString();
+}
+
+function withPeriod(text: string): string {
+  return /[。！？.!?]$/.test(text) ? text : text + '。';
 }
 
 export class AchievementService implements AchievementPort {
@@ -667,6 +674,163 @@ export class AchievementService implements AchievementPort {
 
   async deleteShopItem(guildId: string, id: string): Promise<void> {
     await this.#store.deleteShop(guildId, id);
+  }
+
+  async listClaims(guildId: string, includeDisabled = false): Promise<RoleClaim[]> {
+    return this.#store.listClaims(guildId, includeDisabled);
+  }
+
+  async saveClaim(guildId: string, input: RoleClaimInput, id = ''): Promise<RoleClaim> {
+    const normalized = normalizeRoleClaimInput(input);
+    if (!isSnowflake(normalized.roleId)) throw new Error('身份组 ID 看起来不对。');
+    const claimId = id.trim();
+    const existing = claimId === '' ? null : await this.#store.findClaim(guildId, claimId);
+    if (claimId !== '' && existing === null) throw new Error('找不到这条领取配置。');
+    const conflict = await this.#store.findClaimByRole(guildId, normalized.roleId);
+    if (conflict !== null && conflict.id !== (existing?.id ?? '')) {
+      throw new Error('这个身份组已经有一条领取配置了。');
+    }
+    const claim: RoleClaim = {
+      id: existing?.id ?? this.#id('claim'),
+      guildId,
+      ...normalized,
+      grantedCount: existing?.grantedCount ?? 0,
+      pendingCount: existing?.pendingCount ?? 0,
+    };
+    try {
+      if (existing === null) await this.#store.insertClaim(claim, this.#nowText());
+      else await this.#store.updateClaim(claim);
+    } catch (error) {
+      const raced = await this.#store.findClaimByRole(guildId, normalized.roleId);
+      if (raced !== null && raced.id !== claim.id) throw new Error('这个身份组已经有一条领取配置了。');
+      throw error;
+    }
+    return (await this.#store.findClaim(guildId, claim.id)) ?? claim;
+  }
+
+  async deleteClaim(guildId: string, id: string): Promise<void> {
+    const claim = await this.#store.findClaim(guildId, id.trim());
+    if (claim === null) throw new Error('找不到这条领取配置。');
+    await this.#store.deleteClaim(guildId, claim.id);
+    this.#log('info', '[achievements] 已删除领取配置 claim=' + claim.id);
+  }
+
+  async claimRole(guildId: string, userId: string, claimId: string, displayName = ''): Promise<AchievementOutcome> {
+    const id = claimId.trim();
+    if (id === '') return { ok: false, message: '要领取哪个身份组？打开面板看看领取列表。' };
+    return this.#withUserLock(guildId, userId, async () => {
+      const claim = await this.#store.findClaim(guildId, id);
+      if (claim === null) return { ok: false, message: '找不到这条领取配置。' };
+      if (!claim.enabled) return { ok: false, message: '这个身份组已经下架了。' };
+      const record = await this.#ensureUser(guildId, userId, displayName);
+      const progress = await this.#progress(guildId, record);
+      const blocked = claimBlockedReason(claim, progress);
+      if (blocked !== null) return { ok: false, message: blocked };
+      if (await this.#store.findClaimGrant(guildId, userId, claim.id) !== null) {
+        return { ok: false, message: '你已经领过这个身份组了。' };
+      }
+      const roles = this.#roles;
+      if (roles === undefined) return { ok: false, message: '没有配置 DISCORD_BOT_TOKEN，暂时不能管理身份组。' };
+      let roleName = '';
+      try {
+        const guildRoles = await roles.listRoles(guildId);
+        const role = guildRoles.find((candidate) => candidate.id === claim.roleId);
+        if (role === undefined) return { ok: false, message: '这个身份组已经不存在了。' };
+        if (!role.assignable) {
+          return { ok: false, message: '这个身份组不能发放：它是 @everyone、由集成托管，或层级高于机器人。' };
+        }
+        roleName = role.name;
+      } catch (error) {
+        this.#log('warn', '[achievements] 读取身份组失败 guild=' + guildId + ' ' + errorMessage(error));
+      }
+      const label = claim.label.trim() !== '' ? claim.label : roleName !== '' ? roleName : claim.roleId;
+      const nowMs = this.#now();
+      const now = nowIso(nowMs);
+      const expiresAt = claim.durationDays > 0 ? nowIso(nowMs + claim.durationDays * DAY_MS) : null;
+      const grantId = this.#id('grant');
+      const grantKey = 'claim:' + claim.id + ':' + userId + ':' + claim.roleId + ':' + grantId;
+      try {
+        const inserted = await this.#store.insertClaimGrantWithinCapacity(
+          {
+            id: grantId,
+            grantKey,
+            guildId,
+            userId,
+            roleId: claim.roleId,
+            roleName: label,
+            source: 'claim',
+            sourceId: claim.id,
+            expiresAt,
+            status: 'pending',
+            error: '',
+            createdAt: now,
+            updatedAt: now,
+          },
+          claim.capacity,
+        );
+        if (!inserted) return { ok: false, message: '名额已经满了。' };
+      } catch (error) {
+        const raced = await this.#store.findClaimGrant(guildId, userId, claim.id);
+        if (raced !== null) return { ok: false, message: '你已经领过这个身份组了。' };
+        this.#log('warn', '[achievements] 领取记录写入失败 claim=' + claim.id + ' user=' + userId + ' ' + errorMessage(error));
+        return { ok: false, message: '领取记录写入失败，稍后再试。' };
+      }
+      try {
+        await roles.grantRole(guildId, userId, claim.roleId);
+        await this.#store.updateGrantStatus(grantId, 'granted', '', this.#nowText());
+        return {
+          ok: true,
+          message:
+            claim.durationDays > 0
+              ? '已领取身份组「' + label + '」，' + claim.durationDays + ' 天后到期。'
+              : '已领取身份组「' + label + '」，永久有效。',
+        };
+      } catch (error) {
+        const message = errorMessage(error);
+        await this.#store.updateGrantStatus(grantId, 'failed', message.slice(0, 300), this.#nowText());
+        this.#log(
+          'warn',
+          '[achievements] 领取身份组失败 guild=' + guildId + ' user=' + userId + ' role=' + claim.roleId + ' ' + message,
+        );
+        return { ok: false, message: withPeriod('身份组发放失败：' + message.slice(0, 160)) };
+      }
+    });
+  }
+
+  async dropClaim(guildId: string, userId: string, claimId: string): Promise<AchievementOutcome> {
+    const id = claimId.trim();
+    if (id === '') return { ok: false, message: '要退还哪个身份组？打开面板看看已领取列表。' };
+    return this.#withUserLock(guildId, userId, async () => {
+      const claim = await this.#store.findClaim(guildId, id);
+      const grant = await this.#store.findClaimGrant(guildId, userId, id);
+      if (grant === null) {
+        return { ok: false, message: claim === null ? '找不到这条领取配置。' : '你还没领过这个身份组。' };
+      }
+      if (grant.status === 'pending') return { ok: false, message: '还在发放中，稍后再试。' };
+      const label = (claim?.label ?? grant.roleName) || grant.roleId;
+      const now = this.#nowText();
+      const stillActive = await this.#store.hasOtherActiveGrant(guildId, userId, grant.roleId, grant.id, now);
+      if (!stillActive) {
+        const roles = this.#roles;
+        if (roles === undefined) return { ok: false, message: '没有配置 DISCORD_BOT_TOKEN，暂时不能管理身份组。' };
+        try {
+          await roles.removeRole(guildId, userId, grant.roleId);
+        } catch (error) {
+          return { ok: false, message: withPeriod('退还失败：' + errorMessage(error).slice(0, 160)) };
+        }
+      }
+      await this.#store.updateGrantStatus(grant.id, 'revoked', '', this.#nowText());
+      return {
+        ok: true,
+        message: stillActive
+          ? '已退还身份组「' + label + '」，但还有其它来源在生效，身份组保留。'
+          : '已退还身份组「' + label + '」。',
+      };
+    });
+  }
+
+  async listClaimRecords(guildId: string, claimId: string, limit: number): Promise<RoleGrant[]> {
+    return this.#store.listClaimRecords(guildId, claimId.trim(), clampInt(limit, 1, 200, 100));
   }
 
   async listUsers(guildId: string, query: string, limit: number): Promise<AchievementUserSummary[]> {

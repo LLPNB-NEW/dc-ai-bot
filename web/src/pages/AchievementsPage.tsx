@@ -9,25 +9,34 @@ import {
   ACHIEVEMENT_MATCH_MODE_LABELS,
   GACHA_KINDS,
   GACHA_KIND_LABELS,
+  ROLE_CLAIM_CONDITION_LABELS,
+  ROLE_CLAIM_CONDITION_TYPES,
   adjustUserSnowflakes,
   createAchievement,
   createGachaItem,
+  createRoleClaim,
   createShopItem,
   deleteAchievement,
   deleteGachaItem,
+  deleteRoleClaim,
   deleteShopItem,
   describeError,
   fetchAchievementOverview,
   fetchAchievementUser,
   fetchDiscordRoles,
+  fetchRoleClaimRecords,
+  fetchRoleClaims,
   grantAchievementToUser,
   grantUserRole,
+  publishRoleClaim,
   retryRoleGrant,
+  revokeRoleClaimGrant,
   revokeUserRole,
   saveAchievementConfig,
   searchAchievementUsers,
   updateAchievement,
   updateGachaItem,
+  updateRoleClaim,
   updateShopItem,
   type AchievementCondition,
   type AchievementConditionType,
@@ -43,6 +52,9 @@ import {
   type DiscordRoleOption,
   type GachaItem,
   type GachaKind,
+  type RoleClaim,
+  type RoleClaimConditionType,
+  type RoleClaimInput,
   type ShopItem,
 } from '../api';
 
@@ -50,13 +62,14 @@ const GUILD_STORAGE_KEY = 'achievements.guildId';
 const ROLE_OPTIONS_ID = 'achievement-role-options';
 const ACHIEVEMENT_OPTIONS_ID = 'achievement-definition-options';
 
-type Section = 'config' | 'achievements' | 'gacha' | 'shop' | 'users';
+type Section = 'config' | 'achievements' | 'gacha' | 'shop' | 'claim' | 'users';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'config', label: '设置' },
   { id: 'achievements', label: '成就' },
   { id: 'gacha', label: '抽奖' },
   { id: 'shop', label: '商店' },
+  { id: 'claim', label: '领取' },
   { id: 'users', label: '用户' },
 ];
 
@@ -72,6 +85,7 @@ const GRANT_SOURCE_LABELS: Record<string, string | undefined> = {
   achievement: '成就',
   gacha: '抽奖',
   shop: '商店',
+  claim: '领取',
   manual: '手动',
 };
 
@@ -144,6 +158,20 @@ interface ShopDraft {
   price: string;
   durationDays: string;
   stock: string;
+  enabled: boolean;
+  sort: string;
+}
+
+interface RoleClaimDraft {
+  id: string | null;
+  roleId: string;
+  label: string;
+  description: string;
+  conditionType: RoleClaimConditionType;
+  conditionKey: string;
+  conditionValue: string;
+  capacity: string;
+  durationDays: string;
   enabled: boolean;
   sort: string;
 }
@@ -290,6 +318,29 @@ function describeShopReward(item: ShopItem): string {
   return '身份组 ' + target + ' · ' + String(item.price) + ' 雪花 · ' + duration + ' · 库存 ' + stock;
 }
 
+function toClaimConditionType(raw: string): RoleClaimConditionType {
+  for (const type of ROLE_CLAIM_CONDITION_TYPES) {
+    if (type === raw) return type;
+  }
+  return 'none';
+}
+
+/** 与服务端 claimConditionLine / claimQuotaLine 同一套口径，避免两边说法不一致。 */
+function describeClaimCondition(claim: RoleClaim): string {
+  if (claim.conditionType === 'none') return '无门槛';
+  const label = ROLE_CLAIM_CONDITION_LABELS[claim.conditionType];
+  if (claim.conditionType === 'has_role') {
+    return label + ' ' + (claim.conditionKey === '' ? '（未填身份组 ID）' : claim.conditionKey);
+  }
+  return label + ' ≥ ' + String(claim.conditionValue);
+}
+
+function describeClaimQuota(claim: RoleClaim): string {
+  if (claim.capacity === null) return '不限名额';
+  const left = claim.capacity - claim.grantedCount - claim.pendingCount;
+  return left > 0 ? '还剩 ' + String(left) + ' 个名额' : '名额已满';
+}
+
 export default function AchievementsPage() {
   const [guildId, setGuildId] = useState<string>(() => readStoredGuildId());
   const [section, setSection] = useState<Section>('config');
@@ -313,6 +364,13 @@ export default function AchievementsPage() {
   const [grantAchievementId, setGrantAchievementId] = useState('');
   const [grantRoleId, setGrantRoleId] = useState('');
   const [grantRoleDays, setGrantRoleDays] = useState('0');
+  const [claims, setClaims] = useState<RoleClaim[]>([]);
+  const [claimsError, setClaimsError] = useState('');
+  const [claimDraft, setClaimDraft] = useState<RoleClaimDraft | null>(null);
+  const [expandedClaimId, setExpandedClaimId] = useState('');
+  const [claimRecords, setClaimRecords] = useState<AchievementRoleGrant[]>([]);
+  const [recordsLoading, setRecordsLoading] = useState(false);
+  const [channelByClaim, setChannelByClaim] = useState<Record<string, string>>({});
 
   const load = useCallback(async (target: string): Promise<AchievementOverview | null> => {
     setLoading(true);
@@ -329,6 +387,14 @@ export default function AchievementsPage() {
         // 角色列表只是输入提示，拿不到就让用户手填 ID。
         setRoles([]);
         setRolesUnavailable(true);
+      }
+      try {
+        setClaims(await fetchRoleClaims(target));
+        setClaimsError('');
+      } catch (claimError) {
+        // 领取路由单独兜底：这一块读不到不该把别的分区一起判死。
+        setClaims([]);
+        setClaimsError('读取领取配置失败：' + describeError(claimError));
       }
       return next;
     } catch (loadError) {
@@ -365,6 +431,9 @@ export default function AchievementsPage() {
     setUsers([]);
     setUsersLoaded(false);
     setUserDetail(null);
+    setClaimDraft(null);
+    setExpandedClaimId('');
+    setClaimRecords([]);
     const next = await load(target);
     if (next !== null) setNotice('已读取服务器 ' + target + ' 的成就数据');
   }
@@ -982,6 +1051,180 @@ export default function AchievementsPage() {
     );
   }
 
+  function updateClaimDraft(patch: Partial<RoleClaimDraft>): void {
+    setClaimDraft((previous) => (previous === null ? null : { ...previous, ...patch }));
+  }
+
+  function updateClaimChannel(claimId: string, value: string): void {
+    setChannelByClaim((previous) => ({ ...previous, [claimId]: value }));
+  }
+
+  function startCreateClaim(): void {
+    setClaimDraft({
+      id: null,
+      roleId: '',
+      label: '',
+      description: '',
+      conditionType: 'none',
+      conditionKey: '',
+      conditionValue: '0',
+      capacity: '',
+      durationDays: '0',
+      enabled: true,
+      sort: nextSortValue(claims),
+    });
+    setError('');
+    setNotice('');
+  }
+
+  function startEditClaim(claim: RoleClaim): void {
+    setClaimDraft({
+      id: claim.id,
+      roleId: claim.roleId,
+      label: claim.label,
+      description: claim.description,
+      conditionType: claim.conditionType,
+      conditionKey: claim.conditionKey,
+      conditionValue: String(claim.conditionValue),
+      capacity: claim.capacity === null ? '' : String(claim.capacity),
+      durationDays: String(claim.durationDays),
+      enabled: claim.enabled,
+      sort: String(claim.sort),
+    });
+    setError('');
+    setNotice('');
+  }
+
+  async function handleSaveClaim(): Promise<void> {
+    const draft = claimDraft;
+    if (draft === null) return;
+    const target = guildId.trim();
+    if (target === '') {
+      setError('先填服务器 ID');
+      return;
+    }
+    const creating = draft.id === null;
+    await runWrite(
+      'claim:save',
+      async () => {
+        const label = draft.label.trim();
+        if (label === '') throw new Error('名称不能为空，领取面板上要显示它');
+        const roleId = draft.roleId.trim();
+        if (roleId === '') throw new Error('身份组 ID 不能为空');
+        const conditionKey = draft.conditionKey.trim();
+        if (draft.conditionType === 'has_role' && conditionKey === '') {
+          throw new Error('「已有身份组」这个门槛要填身份组 ID');
+        }
+        const input: RoleClaimInput = {
+          roleId,
+          label,
+          description: draft.description.trim(),
+          conditionType: draft.conditionType,
+          conditionKey: draft.conditionType === 'has_role' ? conditionKey : '',
+          conditionValue:
+            draft.conditionType === 'none' || draft.conditionType === 'has_role'
+              ? 0
+              : parseNonNegativeInteger(draft.conditionValue, '门槛数值'),
+          capacity: parseStock(draft.capacity, '名额'),
+          durationDays: parseNonNegativeInteger(draft.durationDays, '限时天数'),
+          enabled: draft.enabled,
+          sort: parseWholeNumber(draft.sort, '排序'),
+        };
+        if (draft.id === null) {
+          await createRoleClaim(target, input);
+        } else {
+          await updateRoleClaim(draft.id, target, input);
+        }
+        return (creating ? '已新建领取项「' : '已保存领取项「') + label + '」';
+      },
+      async () => {
+        await load(target);
+        setClaimDraft(null);
+      },
+    );
+  }
+
+  async function handleDeleteClaim(claim: RoleClaim): Promise<void> {
+    const target = guildId.trim();
+    if (target === '') {
+      setError('先填服务器 ID');
+      return;
+    }
+    const label = claim.label === '' ? claim.id : claim.label;
+    if (!window.confirm('删除领取项「' + label + '」？已经发出去的身份组不会被收回，但这条配置不可恢复。')) return;
+    await runWrite(
+      'claim:delete',
+      async () => {
+        await deleteRoleClaim(claim.id, target);
+        return '已删除领取项「' + label + '」';
+      },
+      async () => {
+        await load(target);
+        setClaimDraft((previous) => (previous !== null && previous.id === claim.id ? null : previous));
+        setExpandedClaimId((previous) => (previous === claim.id ? '' : previous));
+      },
+    );
+  }
+
+  async function toggleClaimRecords(claim: RoleClaim): Promise<void> {
+    if (expandedClaimId === claim.id) {
+      setExpandedClaimId('');
+      setClaimRecords([]);
+      return;
+    }
+    const target = guildId.trim();
+    if (target === '') {
+      setError('先填服务器 ID');
+      return;
+    }
+    setExpandedClaimId(claim.id);
+    setClaimRecords([]);
+    setError('');
+    setRecordsLoading(true);
+    try {
+      setClaimRecords(await fetchRoleClaimRecords(claim.id, target));
+    } catch (recordsError) {
+      setError(describeError(recordsError));
+    } finally {
+      setRecordsLoading(false);
+    }
+  }
+
+  async function handleRevokeClaimGrant(claim: RoleClaim, grant: AchievementRoleGrant): Promise<void> {
+    const target = guildId.trim();
+    if (target === '') {
+      setError('先填服务器 ID');
+      return;
+    }
+    const roleName = grant.roleName === undefined ? claim.label : grant.roleName;
+    if (!window.confirm('撤销 ' + grant.userId + ' 的「' + roleName + '」？')) return;
+    await runWrite(
+      'claim:revoke',
+      async () => await revokeRoleClaimGrant(claim.id, target, grant.userId),
+      async () => {
+        await load(target);
+        setClaimRecords(await fetchRoleClaimRecords(claim.id, target));
+      },
+    );
+  }
+
+  async function handlePublishClaim(claim: RoleClaim): Promise<void> {
+    const target = guildId.trim();
+    if (target === '') {
+      setError('先填服务器 ID');
+      return;
+    }
+    const channelId = (channelByClaim[claim.id] ?? '').trim();
+    if (channelId === '') {
+      setError('先填发布到的频道 ID');
+      return;
+    }
+    await runWrite('claim:publish', async () => {
+      const messageId = await publishRoleClaim(claim.id, target, channelId);
+      return messageId === '' ? '已发到频道' : '已发到频道（消息 ' + messageId + '）';
+    });
+  }
+
   const data = overview;
   const locked = busy !== '';
 
@@ -995,7 +1238,7 @@ export default function AchievementsPage() {
           </span>
         </div>
         <p className="hint">
-          雪花由签到、成就和抽奖发放。每个服务器各存一份配置，先填服务器 ID 再刷新，下面五个分区共用这一个 ID。
+          雪花由签到、成就和抽奖发放。每个服务器各存一份配置，先填服务器 ID 再刷新，下面六个分区共用这一个 ID。
         </p>
         <div className="row achievement-form">
           <label className="field">
@@ -1845,6 +2088,307 @@ export default function AchievementsPage() {
                       保存
                     </button>
                     <button type="button" className="ghost" disabled={locked} onClick={() => setShopDraft(null)}>
+                      取消
+                    </button>
+                  </div>
+                </section>
+              )}
+            </>
+          ) : null}
+
+          {section === 'claim' ? (
+            <>
+              <section className="card">
+                <div className="backup-head">
+                  <h2>身份组领取</h2>
+                  <span className="badge">{claims.length} 个领取项</span>
+                </div>
+                <p className="hint">
+                  达标的人自己在面板里领身份组，不花雪花；名额留空表示不限（已领 + 待发放一起占名额），限时天数填 0 表示永久。
+                </p>
+                {claimsError === '' ? null : <p className="error">{claimsError}</p>}
+                {rolesUnavailable && roles.length === 0 ? (
+                  <p className="hint">角色列表读不出来，身份组直接手填 ID。</p>
+                ) : null}
+                <div className="actions achievement-actions">
+                  <button type="button" className="primary" disabled={locked} onClick={startCreateClaim}>
+                    新建领取项
+                  </button>
+                </div>
+                {claims.length === 0 ? (
+                  <p className="hint">还没有可领取的身份组。</p>
+                ) : (
+                  <ul className="items achievement-list">
+                    {claims.map((claim) => (
+                      <li key={claim.id}>
+                        <div className="achievement-item-head">
+                          <strong>{claim.label === '' ? claim.id : claim.label}</strong>
+                          <span className={claim.enabled ? 'badge ok-badge' : 'badge'}>
+                            {claim.enabled ? '启用' : '停用'}
+                          </span>
+                          <span className="badge">{describeClaimCondition(claim)}</span>
+                          <span className="badge">
+                            已领 {claim.grantedCount} / {claim.capacity === null ? '不限' : claim.capacity}
+                          </span>
+                          <span className="badge">
+                            {claim.durationDays > 0 ? '限时 ' + String(claim.durationDays) + ' 天' : '永久'}
+                          </span>
+                          <span className="badge">排序 {claim.sort}</span>
+                        </div>
+                        <p className="achievement-meta">身份组 {claim.roleId === '' ? '（未填）' : claim.roleId}</p>
+                        <p className="achievement-meta">
+                          {claim.description === '' ? '没有描述' : claim.description}
+                        </p>
+                        <p className="achievement-meta">
+                          名额：{describeClaimQuota(claim)}
+                          {claim.pendingCount > 0 ? ' · 待发放 ' + String(claim.pendingCount) : ''}
+                        </p>
+                        <div className="actions achievement-actions">
+                          <button
+                            type="button"
+                            className="small"
+                            disabled={locked}
+                            onClick={() => startEditClaim(claim)}
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="small danger"
+                            disabled={locked}
+                            onClick={() => void handleDeleteClaim(claim)}
+                          >
+                            删除
+                          </button>
+                          <button
+                            type="button"
+                            className="small"
+                            disabled={locked}
+                            onClick={() => void toggleClaimRecords(claim)}
+                          >
+                            {expandedClaimId === claim.id ? '收起记录' : '领取记录'}
+                          </button>
+                        </div>
+                        <div className="row achievement-form">
+                          <label className="field">
+                            <span>发布到频道（频道 ID）</span>
+                            <input
+                              value={channelByClaim[claim.id] ?? ''}
+                              disabled={locked}
+                              placeholder="例如 123456789012345678"
+                              onChange={(event) => updateClaimChannel(claim.id, event.target.value)}
+                            />
+                          </label>
+                          <div className="actions achievement-actions">
+                            <button
+                              type="button"
+                              className="small"
+                              disabled={locked}
+                              onClick={() => void handlePublishClaim(claim)}
+                            >
+                              发布到频道
+                            </button>
+                          </div>
+                        </div>
+                        {expandedClaimId === claim.id ? (
+                          recordsLoading ? (
+                            <p className="hint">读取领取记录中…</p>
+                          ) : claimRecords.length === 0 ? (
+                            <p className="hint">还没有人领取。</p>
+                          ) : (
+                            <ul className="items achievement-grants">
+                              {claimRecords.map((record) => (
+                                <li key={record.id}>
+                                  <div className="achievement-grant-main">
+                                    <div className="achievement-item-head">
+                                      <strong>{record.userId}</strong>
+                                      <span
+                                        className={
+                                          record.status === 'granted'
+                                            ? 'badge ok-badge'
+                                            : record.status === 'failed'
+                                              ? 'badge danger-badge'
+                                              : 'badge'
+                                        }
+                                      >
+                                        {GRANT_STATUS_LABELS[record.status] ?? record.status}
+                                      </span>
+                                    </div>
+                                    <p className="achievement-meta">
+                                      到期 {record.expiresAt === null ? '永久' : formatTime(record.expiresAt)}
+                                    </p>
+                                    {record.error === '' ? null : (
+                                      <p className="achievement-meta">错误 {record.error}</p>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="small danger"
+                                    disabled={locked}
+                                    onClick={() => void handleRevokeClaimGrant(claim, record)}
+                                  >
+                                    撤销
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          )
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {claimDraft === null ? null : (
+                <section className="card">
+                  <h2>{claimDraft.id === null ? '新建领取项' : '编辑领取项'}</h2>
+                  <div className="row achievement-form">
+                    <label className="field">
+                      <span>名称</span>
+                      <input
+                        value={claimDraft.label}
+                        disabled={locked}
+                        placeholder="例如 活跃成员专享"
+                        onChange={(event) => updateClaimDraft({ label: event.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>描述</span>
+                      <input
+                        value={claimDraft.description}
+                        disabled={locked}
+                        placeholder="面板上显示的说明"
+                        onChange={(event) => updateClaimDraft({ description: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="row achievement-form">
+                    <label className="field">
+                      <span>身份组（只列 bot 授得了的）</span>
+                      {roles.length === 0 ? (
+                        <input
+                          value={claimDraft.roleId}
+                          disabled={locked}
+                          placeholder="身份组 ID"
+                          onChange={(event) => updateClaimDraft({ roleId: event.target.value })}
+                        />
+                      ) : (
+                        <select
+                          value={claimDraft.roleId}
+                          disabled={locked}
+                          onChange={(event) => updateClaimDraft({ roleId: event.target.value })}
+                        >
+                          <option value="">选择身份组</option>
+                          {roles.map((role) => (
+                            <option key={role.id} value={role.id} disabled={!role.assignable}>
+                              {role.name +
+                                ' (' +
+                                role.id +
+                                ')' +
+                                (role.assignable ? '' : ' · bot 授不了这个身份组')}
+                            </option>
+                          ))}
+                          {claimDraft.roleId === '' || roles.some((role) => role.id === claimDraft.roleId) ? null : (
+                            <option value={claimDraft.roleId}>{claimDraft.roleId + '（不在当前列表里）'}</option>
+                          )}
+                        </select>
+                      )}
+                    </label>
+                    <label className="field">
+                      <span>门槛</span>
+                      <select
+                        value={claimDraft.conditionType}
+                        disabled={locked}
+                        onChange={(event) =>
+                          updateClaimDraft({ conditionType: toClaimConditionType(event.target.value) })
+                        }
+                      >
+                        {ROLE_CLAIM_CONDITION_TYPES.map((type) => (
+                          <option key={type} value={type}>
+                            {ROLE_CLAIM_CONDITION_LABELS[type]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {claimDraft.conditionType === 'has_role' ? (
+                      <label className="field">
+                        <span>已有身份组 ID</span>
+                        <input
+                          list={ROLE_OPTIONS_ID}
+                          value={claimDraft.conditionKey}
+                          disabled={locked}
+                          placeholder="身份组 ID"
+                          onChange={(event) => updateClaimDraft({ conditionKey: event.target.value })}
+                        />
+                      </label>
+                    ) : claimDraft.conditionType === 'none' ? null : (
+                      <label className="field narrow">
+                        <span>门槛数值</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={claimDraft.conditionValue}
+                          disabled={locked}
+                          onChange={(event) => updateClaimDraft({ conditionValue: event.target.value })}
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <div className="row achievement-form">
+                    <label className="field narrow">
+                      <span>名额（留空 = 不限）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={claimDraft.capacity}
+                        disabled={locked}
+                        placeholder="不限"
+                        onChange={(event) => updateClaimDraft({ capacity: event.target.value })}
+                      />
+                    </label>
+                    <label className="field narrow">
+                      <span>限时天数（0 = 永久）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={claimDraft.durationDays}
+                        disabled={locked}
+                        onChange={(event) => updateClaimDraft({ durationDays: event.target.value })}
+                      />
+                    </label>
+                    <label className="field narrow">
+                      <span>排序</span>
+                      <input
+                        type="number"
+                        step={1}
+                        value={claimDraft.sort}
+                        disabled={locked}
+                        onChange={(event) => updateClaimDraft({ sort: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="row checkbox">
+                    <input
+                      type="checkbox"
+                      checked={claimDraft.enabled}
+                      onChange={(event) => updateClaimDraft({ enabled: event.target.checked })}
+                    />
+                    <span>在面板里开放领取</span>
+                  </label>
+                  <div className="actions achievement-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={locked}
+                      onClick={() => void handleSaveClaim()}
+                    >
+                      保存
+                    </button>
+                    <button type="button" className="ghost" disabled={locked} onClick={() => setClaimDraft(null)}>
                       取消
                     </button>
                   </div>

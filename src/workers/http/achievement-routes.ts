@@ -11,8 +11,11 @@ import type {
   AchievementPort,
   GachaItemInput,
   GachaKind,
+  RoleClaimConditionType,
+  RoleClaimInput,
   ShopItemInput,
 } from '../../core/achievements/types';
+import { ROLE_CLAIM_CONDITION_TYPES } from '../../core/achievements/types';
 import { normalizePanelConfig } from '../../core/achievements/panel';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,13 +136,36 @@ function shopOf(body: Record<string, unknown>): ShopItemInput {
   };
 }
 
+function claimOf(body: Record<string, unknown>): RoleClaimInput {
+  const rawCondition = readText(body, 'conditionType');
+  const conditionType: RoleClaimConditionType = (ROLE_CLAIM_CONDITION_TYPES as readonly string[]).includes(rawCondition)
+    ? (rawCondition as RoleClaimConditionType)
+    : 'none';
+  return {
+    roleId: readText(body, 'roleId'),
+    label: readText(body, 'label'),
+    description: readText(body, 'description'),
+    conditionType,
+    conditionKey: readText(body, 'conditionKey'),
+    conditionValue: readNumber(body, 'conditionValue'),
+    capacity: readStock(body, 'capacity'),
+    durationDays: readNumber(body, 'durationDays'),
+    enabled: readBool(body, 'enabled', true),
+    sort: readNumber(body, 'sort'),
+  };
+}
+
 function failure(c: Context, error: unknown): Response {
   const message = errorMessage(error);
   if (/不能为空|至少要有一个|必须/.test(message)) return c.json({ error: 'BAD_REQUEST', message }, 400);
   return c.json({ error: 'ACHIEVEMENTS_FAILED', message }, 500);
 }
 
-export function registerAchievementRoutes(app: Hono, achievements: AchievementPort | undefined): void {
+export function registerAchievementRoutes(
+  app: Hono,
+  achievements: AchievementPort | undefined,
+  publishClaimPanel?: (guildId: string, channelId: string, claimId: string) => Promise<string>,
+): void {
   app.get('/api/achievements', async (c) => {
     if (achievements === undefined) return unavailable(c);
     const guildId = readGuildId(c);
@@ -299,6 +325,92 @@ export function registerAchievementRoutes(app: Hono, achievements: AchievementPo
     if (guildId === '' || id === '') return badRequest(c);
     await achievements.deleteShopItem(guildId, id);
     return c.json({ ok: true });
+  });
+
+  app.get('/api/achievements/claims', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    if (guildId === '') return badRequest(c);
+    const includeDisabled = (c.req.query('includeDisabled') ?? '') === '1';
+    return c.json({ ok: true, claims: await achievements.listClaims(guildId, includeDisabled) });
+  });
+
+  app.post('/api/achievements/claims', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    if (guildId === '') return badRequest(c);
+    try {
+      return c.json({ ok: true, claim: await achievements.saveClaim(guildId, claimOf(body)) });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.put('/api/achievements/claims/:id', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
+    try {
+      return c.json({ ok: true, claim: await achievements.saveClaim(guildId, claimOf(body), id) });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.delete('/api/achievements/claims/:id', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
+    try {
+      await achievements.deleteClaim(guildId, id);
+      return c.json({ ok: true });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.get('/api/achievements/claims/:id/records', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
+    const rawLimit = Number(c.req.query('limit') ?? '100');
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 200)) : 100;
+    return c.json({ ok: true, records: await achievements.listClaimRecords(guildId, id, limit) });
+  });
+
+  // 管理员撤销某人的领取：复用 dropClaim（还有其它来源时只撤销这条记录，不摘身份组）。
+  app.post('/api/achievements/claims/:id/revoke', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    const id = c.req.param('id').trim();
+    const userId = readText(body, 'userId');
+    if (guildId === '' || id === '' || userId === '') return badRequest(c);
+    return outcome(c, await achievements.dropClaim(guildId, userId, id));
+  });
+
+  app.post('/api/achievements/claims/:id/publish', async (c) => {
+    if (achievements === undefined) return unavailable(c);
+    if (publishClaimPanel === undefined) return c.json({ error: 'CLAIM_PANEL_UNAVAILABLE' }, 501);
+    const body = await readBody(c);
+    if (body === null) return badRequest(c);
+    const guildId = readGuildId(c, body);
+    const id = c.req.param('id').trim();
+    const channelId = readText(body, 'channelId');
+    if (guildId === '' || id === '' || channelId === '') return badRequest(c);
+    try {
+      return c.json({ ok: true, messageId: await publishClaimPanel(guildId, channelId, id) });
+    } catch (error) {
+      return failure(c, error);
+    }
   });
 
   app.post('/api/achievements/users/:userId/adjust', async (c) => {

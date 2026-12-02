@@ -37,10 +37,14 @@ import type { ChatRunner } from './ports';
 import type { AchievementPort } from '../../core/achievements/types';
 import { normalizePanelConfig } from '../../core/achievements/panel';
 import {
+  PANEL_ACTION_CLAIM_DROP,
+  PANEL_ACTION_CLAIM_PICK,
+  PANEL_ACTION_CLAIM_SELECT,
   PANEL_ACTION_HOME,
   PANEL_ACTION_SHOP_BUY,
   PANEL_ACTION_SHOP_SELECT,
   buildAchievementsView,
+  buildClaimView,
   buildHomeView,
   buildProfileView,
   buildResultView,
@@ -199,6 +203,13 @@ function panelFailure(rest: DiscordRestClient, userId: string, message: string):
   return rest.editOriginalPayload(buildResultView(message, false, userId)).catch(() => undefined);
 }
 
+const CLAIM_UNAVAILABLE_TEXT = '这个部署还没接上身份组发放。';
+
+/** 领取三个动作不绑 userId：常驻消息谁都能点，归属校验对它们整体跳过。 */
+function isClaimAction(action: string): boolean {
+  return action === PANEL_ACTION_CLAIM_SELECT || action === PANEL_ACTION_CLAIM_PICK || action === PANEL_ACTION_CLAIM_DROP;
+}
+
 async function openPanel(runtime: HandlerRuntime, target: PanelTarget): Promise<void> {
   try {
     const config = await target.port.getConfig(target.guildId);
@@ -213,6 +224,29 @@ async function openPanel(runtime: HandlerRuntime, target: PanelTarget): Promise<
     runtime.log('成就面板打开失败', error);
     const message = error instanceof Error ? error.message : String(error);
     await panelFailure(target.rest, target.actor.userId, '打开面板失败：' + message);
+  }
+}
+
+/** 领取下拉：新建一条 ephemeral 详情消息，绝不去改那条公共常驻消息。 */
+async function runClaimSelect(
+  runtime: HandlerRuntime,
+  target: PanelTarget,
+  selected: readonly string[],
+): Promise<void> {
+  const userId = target.actor.userId;
+  try {
+    const config = await target.port.getConfig(target.guildId);
+    const panel = normalizePanelConfig(config.panel);
+    if (!panel.enabled) {
+      await panelFailure(target.rest, userId, '成就面板已经被管理员关闭了。');
+      return;
+    }
+    const claims = await target.port.listClaims(target.guildId);
+    await target.rest.editOriginalPayload(buildClaimView(claims, userId, (selected[0] ?? '').trim()));
+  } catch (error) {
+    runtime.log('成就面板操作失败', error);
+    const message = error instanceof Error ? error.message : String(error);
+    await panelFailure(target.rest, userId, '面板操作失败：' + message);
   }
 }
 
@@ -257,6 +291,11 @@ async function runPanelAction(
       await target.rest.editOriginalPayload(buildAchievementsView(profile, userId));
       return;
     }
+    if (action.action === 'claim') {
+      const claims = await target.port.listClaims(target.guildId);
+      await target.rest.editOriginalPayload(buildClaimView(claims, userId));
+      return;
+    }
     if (action.action === 'checkin') {
       const outcome = await target.port.checkIn(target.guildId, userId, target.actor.displayName);
       await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
@@ -290,6 +329,24 @@ async function runPanelAction(
       }
       const outcome = await target.port.buy(target.guildId, userId, action.itemId, target.actor.displayName);
       await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
+      return;
+    }
+    if (action.action === PANEL_ACTION_CLAIM_PICK) {
+      if (action.itemId === '') {
+        await panelFailure(target.rest, userId, '缺少身份组信息，回面板重新选一次。');
+        return;
+      }
+      const outcome = await target.port.claimRole(target.guildId, userId, action.itemId, target.actor.displayName);
+      await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
+      return;
+    }
+    if (action.action === PANEL_ACTION_CLAIM_DROP) {
+      if (action.itemId === '') {
+        await panelFailure(target.rest, userId, '缺少身份组信息，回面板重新选一次。');
+        return;
+      }
+      const outcome = await target.port.dropClaim(target.guildId, userId, action.itemId);
+      await target.rest.editOriginalPayload(buildResultView(outcome.message, outcome.ok, userId));
     }
   } catch (error) {
     runtime.log('成就面板操作失败', error);
@@ -305,12 +362,20 @@ function panelComponentResponse(
 ): Response {
   const action = parsePanelCustomId(interaction.data?.custom_id ?? '');
   if (action === null) return jsonResponse(ephemeralMessage('这个面板已经失效，请重新输入 /xiaoxue。'));
+  const claimAction = isClaimAction(action.action);
+  if (claimAction && runtime.deps.achievements === undefined) {
+    return jsonResponse(privateMessage(CLAIM_UNAVAILABLE_TEXT));
+  }
   const target = panelTarget(runtime, interaction);
   if (!isPanelTarget(target)) return target;
-  if (action.userId !== target.actor.userId) {
+  if (!claimAction && action.userId !== target.actor.userId) {
     return jsonResponse(ephemeralMessage('这个面板不是你的，请自己输入 /xiaoxue 打开。'));
   }
   const selected = Array.isArray(interaction.data?.values) ? interaction.data.values : [];
+  if (action.action === PANEL_ACTION_CLAIM_SELECT) {
+    ctx.waitUntil(runClaimSelect(runtime, target, selected));
+    return jsonResponse(deferredEphemeralResponse());
+  }
   ctx.waitUntil(runPanelAction(runtime, target, action, selected));
   return jsonResponse({ type: RESPONSE_TYPE_DEFERRED_UPDATE });
 }
@@ -318,7 +383,7 @@ function panelComponentResponse(
 const HELP_TEXT = [
   '可用命令：',
   '/chat prompt:<内容> — 与模型对话（所有人）',
-  '/xiaoxue — 打开小雪花面板：签到、资料、成就、抽奖、商店（所有人）',
+  '/xiaoxue — 打开小雪花面板：签到、资料、成就、抽奖、商店、领身份组（所有人）',
   '/model view:true — 查看本频道当前模型（所有人）',
   '/model provider:<供应商> model:<模型名> — 设置本频道模型（需管理服务器）',
   '/help — 显示本说明（所有人）',

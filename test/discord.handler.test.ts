@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_ACHIEVEMENT_CONFIG } from '../src/core/achievements/types';
-import type { AchievementPort, AchievementProfile } from '../src/core/achievements/types';
+import type { AchievementPort, AchievementProfile, RoleClaim } from '../src/core/achievements/types';
 import type { ReactionRequest, TurnContext, TurnResult } from '../src/core/types';
 import { createSecretBox } from '../src/workers/crypto/secretbox';
 import { createRepositories } from '../src/workers/db/d1-repository';
@@ -599,6 +599,23 @@ describe('成就与雪花命令', () => {
     ],
   };
 
+  const claim: RoleClaim = {
+    id: 'claim-1',
+    guildId: GUILD_ID,
+    roleId: 'role-cat',
+    label: '猫娘',
+    description: '换一个身份组',
+    conditionType: 'messages',
+    conditionKey: '',
+    conditionValue: 50,
+    capacity: 3,
+    durationDays: 30,
+    enabled: true,
+    sort: 0,
+    grantedCount: 1,
+    pendingCount: 0,
+  };
+
   function fakePort(calls: string[]): AchievementPort {
     return {
       available: () => true,
@@ -639,6 +656,18 @@ describe('成就与雪花命令', () => {
       buy: async (_guildId: string, _userId: string, itemRef: string) => {
         calls.push('buy:' + itemRef);
         return { ok: true, message: '已购买：' + itemRef, balance: 80 };
+      },
+      listClaims: async (guildId: string) => {
+        calls.push('listClaims:' + guildId);
+        return [claim];
+      },
+      claimRole: async (guildId: string, userId: string, claimId: string, displayName?: string) => {
+        calls.push('claim:' + guildId + ':' + userId + ':' + claimId + ':' + String(displayName));
+        return { ok: true, message: '已领取身份组：猫娘' };
+      },
+      dropClaim: async (guildId: string, userId: string, claimId: string) => {
+        calls.push('drop:' + guildId + ':' + userId + ':' + claimId);
+        return { ok: false, message: '你先领过才能退还。' };
       },
     } as unknown as AchievementPort;
   }
@@ -770,5 +799,116 @@ describe('成就与雪花命令', () => {
     const closedPatch = closed.recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
     const closedBody = closedPatch?.body as { embeds: { description: string }[] };
     expect(closedBody.embeds[0].description).toContain('关闭');
+  });
+
+  it('领取下拉在公共消息上点也另开 ephemeral 详情，不动原消息', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+
+    const selectCtx = createContext();
+    const response = await handler(
+      await signedRequest(componentPayload('xiaoxue:claim-select', ['claim-1'])),
+      selectCtx.ctx,
+    );
+    // 不是 {type:6}（那会改掉公共常驻消息），而是新建一条仅自己可见的
+    expect(await response.json()).toEqual({ type: 5, data: { flags: 64 } });
+    await Promise.all(selectCtx.pending);
+    expect(calls).toEqual(['config', 'listClaims:' + GUILD_ID]);
+
+    const detailPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const detailBody = detailPatch?.body as {
+      embeds: { title: string; description: string }[];
+      components: { components: { custom_id: string; options?: { label: string; description: string }[] }[] }[];
+    };
+    expect(detailBody.embeds[0].title).toBe('领取身份组');
+    expect(detailBody.embeds[0].description).toContain('发言 50 条');
+    const select = detailBody.components[0].components[0];
+    expect(select.options?.[0]?.label).toBe('猫娘');
+    expect(select.options?.[0]?.description).toBe('发言 50 条 · 还剩 2 个名额');
+    expect(detailBody.components[1].components.map((item) => item.custom_id)).toEqual([
+      'xiaoxue:claim-pick:claim-1',
+      'xiaoxue:claim-drop:claim-1',
+      'xiaoxue:home:user-1',
+    ]);
+  });
+
+  it('面板上的「领身份组」按钮进入领取分区', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+
+    const ctx = createContext();
+    const response = await handler(await signedRequest(componentPayload('xiaoxue:claim:user-1')), ctx.ctx);
+    expect(await response.json()).toEqual({ type: 6 });
+    await Promise.all(ctx.pending);
+    expect(calls).toEqual(['config', 'listClaims:' + GUILD_ID]);
+    const patch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const body = patch?.body as {
+      embeds: { title: string; description: string }[];
+      components: { components: { custom_id: string; label?: string }[] }[];
+    };
+    expect(body.embeds[0].title).toBe('领取身份组');
+    expect(body.embeds[0].description).toContain('猫娘');
+    expect(body.components[0].components[0].custom_id).toBe('xiaoxue:claim-select');
+    expect(body.components[1].components[0].label).toBe('返回面板');
+  });
+
+  it('领取成功与退还失败都回 ephemeral 结果', async () => {
+    const calls: string[] = [];
+    const { handler, recorder } = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: fakePort(calls),
+    });
+
+    const pickCtx = createContext();
+    const pickResponse = await handler(
+      await signedRequest(componentPayload('xiaoxue:claim-pick:claim-1')),
+      pickCtx.ctx,
+    );
+    expect(await pickResponse.json()).toEqual({ type: 6 });
+    await Promise.all(pickCtx.pending);
+    const pickPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const pickBody = pickPatch?.body as { embeds: { title: string; description: string }[] };
+    expect(pickBody.embeds[0].title).toBe('完成');
+    expect(pickBody.embeds[0].description).toContain('已领取身份组');
+
+    const dropCtx = createContext();
+    await handler(await signedRequest(componentPayload('xiaoxue:claim-drop:claim-1')), dropCtx.ctx);
+    await Promise.all(dropCtx.pending);
+    const dropPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const dropBody = dropPatch?.body as { embeds: { title: string; description: string }[] };
+    expect(dropBody.embeds[0].title).toBe('没有成功');
+    expect(dropBody.embeds[0].description).toContain('退还');
+    expect(calls).toEqual([
+      'config',
+      'claim:' + GUILD_ID + ':user-1:claim-1:Alice',
+      'config',
+      'drop:' + GUILD_ID + ':user-1:claim-1',
+    ]);
+  });
+
+  it('未接身份组发放时回一句说明，空配置保留空态文案', async () => {
+    const plain = makeHandler(createChat(async () => turnResult('不应调用')).chat);
+    const plainResponse = await plain.handler(
+      await signedRequest(componentPayload('xiaoxue:claim-select', ['claim-1'])),
+      createContext().ctx,
+    );
+    const plainBody = (await plainResponse.json()) as { type: number; data: { content: string; flags: number } };
+    expect(plainBody.type).toBe(4);
+    expect(plainBody.data.flags).toBe(64);
+    expect(plainBody.data.content).toContain('身份组发放');
+
+    const emptyCalls: string[] = [];
+    const empty = makeHandler(createChat(async () => turnResult('不应调用')).chat, createFakeClock(), {
+      achievements: { ...fakePort(emptyCalls), listClaims: async () => [] } as unknown as AchievementPort,
+    });
+    const emptyCtx = createContext();
+    await empty.handler(await signedRequest(componentPayload('xiaoxue:claim-select', ['claim-1'])), emptyCtx.ctx);
+    await Promise.all(emptyCtx.pending);
+    const emptyPatch = empty.recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
+    const emptyBody = emptyPatch?.body as { embeds: { description: string }[] };
+    expect(emptyBody.embeds[0].description).toBe('管理员还没放可领取的身份组。');
   });
 });

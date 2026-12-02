@@ -457,9 +457,9 @@ Cookie 格式：`base64url(JSON{exp}) + '.' + base64url(HMAC-SHA256(payload, SES
   | `/chat` | `prompt`(string, required) | 与模型对话 | 所有人 |
   | `/model` | `view`(bool) / `provider`(choice) / `model`(string) | 查看或设置本频道模型 | set 需 ManageGuild |
   | `/help` | — | 用法说明 | 所有人 |
-  | `/xiaoxue` | — | 打开小雪花面板：签到、资料、成就、抽奖、商店 | 所有人，仅自己可见 |
+  | `/xiaoxue` | — | 打开小雪花面板：签到、资料、成就、抽奖、商店、领身份组 | 所有人，仅自己可见 |
 
-  > 2026-11-22 `commands-prune-2`：`/reset` 已删除（§95）。2026-11-25 `achievement-1` 曾加过 `/checkin` `/profile` `/gacha` `/shop` `/buy`；`achievement-2` 把这五个入口合并成 `/xiaoxue` 面板（§97.4），现行为四条命令。
+  > 2026-11-22 `commands-prune-2`：`/reset` 已删除（§95）。2026-11-25 `achievement-1` 曾加过 `/checkin` `/profile` `/gacha` `/shop` `/buy`；`achievement-2` 把这五个入口合并成 `/xiaoxue` 面板（§97.4），现行为四条命令。2026-12-02 `role-claims-1` 给 `/xiaoxue` 与 `/help` 的说明补上「领身份组」（§102）。
 - 无权限 → ephemeral（`flags: 64`）拒绝文案。
 
 ## 13. 安全模型
@@ -6720,9 +6720,9 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 ### 97.4 单指令面板与聊天
 
 - `src/workers/discord/commands.ts`：只保留 `/chat`、`/model`、`/help` 和新增的 `/xiaoxue`；旧的 `/checkin`、`/profile`、`/gacha`、`/shop`、`/buy` 全部删除。注册脚本仍直接 import `COMMANDS`，启动时 PUT 全局命令，Discord 端旧命令随整表覆盖消失，日志会打「已同步 N 条斜杠命令」。
-- `/xiaoxue`：先回 type 5 + flags 64 的仅自己可见 defer，再在 `ctx.waitUntil` 里读配置与资料，PATCH `@original` 成主面板。面板是一个 embed 加一行最多 5 个按钮；按钮来自 `panel.buttons`，按 `order` 升序、过滤掉 `enabled=false` 的项。
-- 组件交互：handler 接受 `MESSAGE_COMPONENT`（type 3），先回 type 6 deferred update，再在 `ctx.waitUntil` 里执行并 PATCH 原消息。`custom_id` 形如 `xiaoxue:<action>:<userId>[:<itemId>]`；action 是五个功能之一，另加 `home`、`shop-select`、`shop-buy`。handler 校验点击者与 `userId` 一致，不一致只回 ephemeral「这个面板不是你的」。
-- 视图：签到/抽奖直接执行并显示结果；资料显示雪花、签到、已解锁成就数、发言；成就列表**只显示已解锁**的名称与日期，未解锁成就的名称和条件一律不展示，保留「以后突然解锁」的惊喜感；已解锁条目若填了自定义条件说明，会在名称与日期下缩进显示，未解锁行不显示该说明；商店先出商品下拉（最多 25 件），选中后进详情，必须再点「确认购买」才调 `buy`，避免误扣雪花。所有结果页都带「返回面板」。
+- `/xiaoxue`：先回 type 5 + flags 64 的仅自己可见 defer，再在 `ctx.waitUntil` 里读配置与资料，PATCH `@original` 成主面板。面板是一个 embed 加最多 5 行、每行最多 5 个按钮（默认 6 个功能按钮会折成两行）；按钮来自 `panel.buttons`，按 `order` 升序、过滤掉 `enabled=false` 的项。
+- 组件交互：handler 接受 `MESSAGE_COMPONENT`（type 3），先回 type 6 deferred update，再在 `ctx.waitUntil` 里执行并 PATCH 原消息。`custom_id` 形如 `xiaoxue:<action>:<userId>[:<itemId>]`；action 是六个功能之一，另加 `home`、`shop-select`、`shop-buy`。领取三个动作不绑人（`xiaoxue:claim:<userId>` 之外，`xiaoxue:claim-select` 无第三段、`xiaoxue:claim-pick:<claimId>` / `xiaoxue:claim-drop:<claimId>` 的第三段是领取配置 id），所以归属校验只对非领取动作生效——常驻领取消息是公共的，谁点都得按点击者本人结算（§102.5）。
+- 视图：签到/抽奖直接执行并显示结果；资料显示雪花、签到、已解锁成就数、发言；成就列表**只显示已解锁**的名称与日期，未解锁成就的名称和条件一律不展示，保留「以后突然解锁」的惊喜感；已解锁条目若填了自定义条件说明，会在名称与日期下缩进显示，未解锁行不显示该说明；商店先出商品下拉（最多 25 件），选中后进详情，必须再点「确认购买」才调 `buy`，避免误扣雪花。「领取」分区列出上架的领取配置（门槛 + 名额），下拉选中后进 ephemeral 详情，再点「领取」或「退还」；所有结果页都带「返回面板」。
 - 超时：主面板与组件都在 3 秒内应答，真正的数据库与 Discord 角色操作放在 `ctx.waitUntil`；任何失败都转成中文 embed，不会把异常抛给 Discord。
 - `src/core/chat/context-tool.ts`：上下文工具模式且成就端口可用时追加 `achievements` 工具，参数只有 `action`，枚举 `status/checkin/shop`；描述是「雪花与成就查询。」加实时状态。
 - `src/core/chat/service.ts`：第一段流结束后执行；音乐动作优先，音乐非空时不再执行成就。`checkin` 调真实用户 ID，同一天重复调用由数据库拒绝；`shop` 只格式化商品列表并提示用户打开 `/xiaoxue` 面板购买；`status` 读资料。执行结果只写日志，正文为空时和音乐一样补交付一次，第二次仍空就用执行结果当正文。空回重试条件包含「本轮没有成就动作」，避免重复签到。
@@ -6730,13 +6730,14 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 97.5 后台
 
-- `src/workers/http/achievement-routes.ts`：`registerAchievementRoutes(app, achievements)`，共 20 条路由。没装配端口时整组回 501 `{ error: 'ACHIEVEMENTS_UNAVAILABLE' }`；缺参数/坏输入回 400；业务异常回 500 `{ error: 'ACHIEVEMENTS_FAILED' }`；服务自己的拒绝仍是 200 + `{ ok:false, message }`。
-- 概览与配置：`GET /api/achievements?guildId=` 返回 `config/achievements/gacha/shop`；`PUT /api/achievements/config`。配置里的 `panel` 是 `{enabled,title,description,footer,buttons}`，五个按钮各有 `feature/label/enabled/order`；服务端用 `normalizePanelConfig` 补齐缺项、截断文字并按 order 排序，坏 JSON 回默认，不会把面板弄崩。
+- `src/workers/http/achievement-routes.ts`：`registerAchievementRoutes(app, achievements, publishClaimPanel?)`，共 27 条路由。没装配端口时整组回 501 `{ error: 'ACHIEVEMENTS_UNAVAILABLE' }`；缺参数/坏输入回 400；业务异常回 500 `{ error: 'ACHIEVEMENTS_FAILED' }`；服务自己的拒绝仍是 200 + `{ ok:false, message }`。
+- 概览与配置：`GET /api/achievements?guildId=` 返回 `config/achievements/gacha/shop`；`PUT /api/achievements/config`。配置里的 `panel` 是 `{enabled,title,description,footer,buttons}`，六个按钮各有 `feature/label/enabled/order`；服务端用 `normalizePanelConfig` 补齐缺项、截断文字并按 order 排序，坏 JSON 回默认，不会把面板弄崩。
 - 成就：`POST /api/achievements`、`PUT/DELETE /api/achievements/:id`，请求体带 `name/description/conditionDescription/roleId/rewardSnowflakes/matchMode/conditions/enabled/sort`；抽奖：`POST /api/achievements/gacha`、`PUT/DELETE /api/achievements/gacha/:id`；商店：`POST /api/achievements/shop`、`PUT/DELETE /api/achievements/shop/:id`。
 - 用户：`GET /api/achievements/users?guildId=&query=`、`GET /api/achievements/users/:userId`、`POST .../adjust {delta,reason}`、`POST .../grant {achievementId}`、`POST .../roles {roleId,durationDays}`、`DELETE .../roles/:roleId`。
 - 身份组：`GET /api/discord/roles?guildId=` 返回服务器角色与 `assignable`；`POST /api/achievements/roles/:grantId/retry` 补发。
 - 自定义进度：`POST /api/achievements/progress {guildId,userId,key,delta,eventId}`，同一 `eventId` 只记一次。
-- `web/src/pages/AchievementsPage.tsx`：新增「成就」标签页，顶部填服务器 ID（存 `localStorage` 的 `achievements.guildId`），五个分页：设置、成就、抽奖、商店、用户。设置页的「成就面板」区可改总开关、标题、简介、页脚，以及五个按钮的显示、文字和顺序，保存仍走同一个 `PUT /api/achievements/config`。成就编辑表单新增「解锁条件说明（解锁后显示）」，最多 300 字；原「描述」改为后台备注，列表会同时显示两段文字。角色输入从 `GET /api/discord/roles` 下拉，拿不到时可以手填；写操作统一 busy/错误/提示，删除前确认。用户列表显示余额、连签、签到数、发言数、抽奖次数，点开看解锁、发放记录与账本。
+- 领取身份组（`role-claims-1`）：`GET/POST /api/achievements/claims`、`PUT/DELETE /claims/:id`、`GET /claims/:id/records`、`POST /claims/:id/revoke {guildId,userId}`、`POST /claims/:id/publish {guildId,channelId}`。`publish` 依赖 `AdminAppDeps.publishClaimPanel`：Node 端由 `src/node/main.ts` 用 bot token 直发频道消息并回 `{ok,messageId}`；没注入（Workers）回 501 `{error:'CLAIM_PANEL_UNAVAILABLE'}`。`revoke` 复用 `dropClaim`（还有人持有同一身份组时只标 `revoked`、不摘角色）。详见 §102。
+- `web/src/pages/AchievementsPage.tsx`：新增「成就」标签页，顶部填服务器 ID（存 `localStorage` 的 `achievements.guildId`），六个分页：设置、成就、领取、抽奖、商店、用户。设置页的「成就面板」区可改总开关、标题、简介、页脚，以及六个按钮的显示、文字和顺序，保存仍走同一个 `PUT /api/achievements/config`。成就编辑表单新增「解锁条件说明（解锁后显示）」，最多 300 字；原「描述」改为后台备注，列表会同时显示两段文字。角色输入从 `GET /api/discord/roles` 下拉，拿不到时可以手填；写操作统一 busy/错误/提示，删除前确认。用户列表显示余额、连签、签到数、发言数、抽奖次数，点开看解锁、发放记录与账本。
 - Workers 没有 `achievements` 端口：后台页仍会渲染，接口回 501，聊天不下发 `achievements` 工具。
 
 ### 97.6 运维与边界
@@ -6837,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 31 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 32 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6872,6 +6873,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §100 | `music-rooms-1` | 2026-12-02 | 语音房音乐改多服务器 |
 | §101 | `music-clear-1` | 2026-12-02 | 清空待播队列 |
 | §101 | `music-clear-2` | 2026-12-02 | 按原话纠正音乐动作 |
+| §102 | `role-claims-1` | 2026-12-02 | 领取身份组 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7010,3 +7012,66 @@ grep -n '^## ' docs/architecture.md | tail -5
   3. 模型一个副作用工具都没调（只调了 `context` / `story_reply` 这类只读工具，或什么都没调） -> 直接执行 `clear`。
 - 只读工具不算副作用：兜底前检查 `first.calls` 里没有 `music` / `achievements` 以及本轮下发的画图、音频工具名，免得抢走模型已经发起的其它媒体动作。
 - 代价与边界：这是关键词兜底，不是语义理解——「清空」与「队列」必须同时出现；只要原话命中，模型给出的 `stop` 或 `play/playlist` 就会被纠正，模型没有「用户说要清空但我决定留一手」的表达空间。
+
+## 102. 领取身份组（role-claims-1，2026-12-02）
+
+### 102.1 需求与边界
+
+- 管理员在后台配「可领取的身份组」：名称、说明、目标角色、门槛、名额上限、期限、排序、上下架。玩家在 `/xiaoxue` 面板的「领取」分区或频道里一条常驻领取消息中挑一个，点「领取」拿角色；不高兴了可以自助退还，退还立刻把名额放回去。
+- 每人每个配置同时只能有一条有效领取（`pending` / `granted`）；退还可再领，领了不退不能再领。名额统计的是 `pending` + `granted`，不是历史总数。
+- 门槛沿用成就那套条件里的六种：`none` / `messages` / `member_days` / `has_role` / `checkin_count` / `snowflakes_earned`；数值型门槛直接比当前进度，`has_role` 看角色 ID。`none` 表示不看条件、只看名额。
+- 不做：审批流、排队、按身份组发文字公告、每人领多份同一配置、抽奖/商店那套库存。到期身份组仍由既有的 10 分钟清扫收走，不另起定时器。
+- Discord 侧硬约束不变：bot 要有「管理身份组」，目标角色必须低于 bot 的最高角色；`@everyone` 或更高的角色会 403，后台角色下拉会把这类标成不可授。
+
+### 102.2 数据与迁移
+
+- `migrations/0052_role_claims.sql` 做两件事。第一，重建 `role_grants` 以放宽 `source` 的 CHECK：建 `role_grants_next`（列定义照抄，CHECK 改成含 `'claim'`）→ `INSERT ... SELECT` 全量拷行 → `DROP TABLE role_grants` → `ALTER TABLE role_grants_next RENAME TO role_grants` → 重建 `role_grants_user_idx` 与 `role_grants_expiry_idx`。不拷丢任何一条历史发放记录，也不回填。
+- 第二，新表 `role_claims`：`id`、`guild_id`、`role_id`、`label`、`description`、`condition_type DEFAULT 'none'`、`condition_key`、`condition_value`、`capacity`（NULL = 不限）、`duration_days`（0 = 永久）、`enabled`（CHECK 0/1）、`sort`、`created_at`；索引 `role_claims_guild_idx(guild_id, sort)` 与 `UNIQUE role_claims_role_idx(guild_id, role_id)`——同一服务器里一个身份组只能挂一条领取配置。
+- 再加部分唯一索引 `role_grants_claim_once ON role_grants(guild_id, user_id, role_id) WHERE source='claim' AND status IN ('pending','granted')`：这是「每人一条有效领取」的数据库兜底，业务层的检查只是为了给出可读文案。
+- `source='claim'` 是第四种来源；`toGrant` 认它，后台发放记录里来源显示「领取」。
+
+### 102.3 契约
+
+- `src/core/achievements/types.ts`：`RoleGrantSource` 加 `'claim'`；`ACHIEVEMENT_PANEL_FEATURES` 变成 `['checkin','profile','achievements','gacha','shop','claim']`；`DEFAULT_ACHIEVEMENT_PANEL.buttons` 加 `{ feature:'claim', label:'领身份组', enabled:true, order:50 }`；新增 `ROLE_CLAIM_CONDITION_TYPES`、`RoleClaimConditionType`、`RoleClaim`（含只读的 `grantedCount` / `pendingCount`）、`RoleClaimInput`。
+- `AchievementPort` 在 `listRoles` 之后新增六个方法：`listClaims(guildId, includeDisabled?)`、`saveClaim(guildId, input, id?)`、`deleteClaim(guildId, id)`、`claimRole(guildId, userId, claimId, displayName?)`、`dropClaim(guildId, userId, claimId)`、`listClaimRecords(guildId, claimId, limit)`。
+- `src/core/achievements/claim.ts`：上限常量（`CLAIM_LABEL_MAX=80`、`CLAIM_DESCRIPTION_MAX=200`、`CLAIM_VALUE_MAX=1_000_000`、`CLAIM_CAPACITY_MAX=100_000`、`CLAIM_DURATION_MAX_DAYS=3650`）、`isRoleClaimConditionType`、`normalizeRoleClaimInput`（裁长、夹数值；非 `has_role` 清空 `conditionKey`；`none` 强制 `conditionValue=0`）、`claimCondition`（`none` → `null`，否则 `{type,value,key?}`）、`claimConditionLine`（`'无门槛'` 或成就条件的中文标签）、`claimQuotaLine`（`'不限名额'` / `'还剩 N 个名额'` / `'名额已满'`）、`claimBlockedReason(claim, progress)`（顺序 enabled → 名额 → 条件，文案 `'这个身份组已经下架了。'` / `'名额已经满了。'` / `'领取条件还没达成：' + 标签`）。
+
+### 102.4 规则
+
+- `claimRole` 的顺序是：读配置并判 enabled → 名额 → 条件 → 写发放记录 → 调 Discord 发角色。发角色失败把记录改成 `failed` 并回可读错误，下一次点「领取」会先命中唯一索引还是先补发失败记录由 `findClaimGrant` 决定：已有 `failed` 记录时走补发，不另开一条。
+- 名额不靠「先查后插」：`achievement-store.ts` 的 `insertClaimGrantWithinCapacity(input, capacity|null)` 把名额判断做进 `INSERT ... SELECT` 的 WHERE 子句——只有 `(SELECT COUNT(*) ... status IN ('pending','granted')) < capacity` 时才落行；落没落行靠回读 `findClaimGrant` 判断（`SqlStatement.run()` 在 Node 与 workerd 两个实现里返回形状不同，读不到 `changes`）。`capacity=null` 时退回普通 INSERT。两个人同时抢最后一个名额只会放行一个，另一个收到「名额已经满了。」。
+- 退还 `dropClaim`：先找这条领取记录；同角色若还有别的有效来源（`hasOtherActiveGrant`），只把这条置 `revoked`、不动 Discord 角色；否则调 `removeRole`，成功才置 `revoked`，失败保留原状态并回错误，用户可再点一次。
+- 期限：`duration_days > 0` 时写入 `expires_at`，到点由既有清扫按「最后一个有效来源消失才摘角色」的规则处理，与商店购买的期限角色同一套。
+- 删除配置不回收已经发出的角色——与删除成就一致；需要收回时用后台「用户 / 记录」里的撤销，或直接到 Discord 摘角色。
+
+### 102.5 面板与常驻消息
+
+- `src/workers/discord/panel.ts`：`PANEL_ACTIONS` 加 `claim`，`FEATURE_META.claim = { emoji:'🎫', style:1 }`；新增三个动作 `claim-select`（`xiaoxue:claim-select`，无第三段）、`claim-pick` / `claim-drop`（`xiaoxue:claim-pick:<claimId>`、`xiaoxue:claim-drop:<claimId>`，第三段是领取配置 id，不是 userId）；`parsePanelCustomId` 对这三种返回 `userId:''`，所以归属校验对领取动作跳过（常驻消息是公共的，谁点都按点击者本人结算）。`buildHomeView` 从「一行切片 5 个」改成每行 5 个折行、最多 5 行，否则默认的第 6 个按钮会被静默丢弃。
+- `src/workers/discord/claim-panel.ts`（新建）：`claimPanelMessage(claims)` 出 `{embeds, components}`（只列上架项、按 `sort` 升序、最多 25 项，超出在说明里写「还有 N 个没显示」）；`publishClaimPanel(options, channelId, claims)` 用 bot token 直连 `POST /channels/{id}/messages?wait=true`，带 `allowed_mentions:{parse:[]}`，非 2xx 抛 `discord HTTP <status>: …`，拿不到消息 id 抛 `discord 没有返回消息 id：…`。同文件还导出 `CLAIM_SELECT_CUSTOM_ID`、`CLAIM_EMPTY_TEXT`、`claimListEmbed`、`claimSelectRows` 供 panel.ts 复用（字面量前缀写死以避免和 panel.ts 成 TDZ 环）。
+- `handler.ts`：面板内点领取分区 → `buildClaimView(claims, userId)`；在下拉里选一项 → 回 `{type:5, flags:64}` 新建一条 ephemeral 详情并 PATCH `@original`，领取/退还按钮只出现在这条 ephemeral 详情里，**绝不动公共消息**；点「领取」/「退还」走 `claimRole` / `dropClaim` 并回结果页。没装配成就端口时只回 `CLAIM_UNAVAILABLE_TEXT`，不抛错。
+- 空态：面板内领取分区隐藏下拉与动作行、只留「返回面板」；常驻消息 `components` 为 `[]`，只剩一句「管理员还没放可领取的身份组。」。
+
+### 102.6 后台
+
+- 路由（`src/workers/http/achievement-routes.ts`）：`GET /api/achievements/claims?guildId=&includeDisabled=1` → `{ok,claims}`；`POST /api/achievements/claims` → `{ok,claim}`；`PUT /api/achievements/claims/:id` → `{ok,claim}`；`DELETE /api/achievements/claims/:id?guildId=` → `{ok:true}`；`GET /api/achievements/claims/:id/records?guildId=&limit=` → `{ok,records}`（limit 夹在 1..200，默认 100）；`POST /api/achievements/claims/:id/revoke {guildId,userId}` → 走 `outcome()`，语义等同用户自己退还；`POST /api/achievements/claims/:id/publish {guildId,channelId}` → `{ok,messageId}`，没注入 `publishClaimPanel` 时回 501 `{error:'CLAIM_PANEL_UNAVAILABLE'}`。
+- 参数解析：`conditionType` 不在枚举里回落 `'none'`；`capacity` 复用商店那套 `readStock`（空串 / 0 / 负数 = 不限）；其余裁长夹值在 `normalizeRoleClaimInput` 里做。
+- `web/src/pages/AchievementsPage.tsx`：分区从五个变六个（设置、成就、领取、抽奖、商店、用户）。领取页列表显示门槛、名额、期限与发放/待发计数；草稿表单填名称、说明、角色、条件、名额、期限、排序与上架；每条可以展开发放记录、撤销某人的领取、删配置、以及填频道 ID 后「发布常驻消息」。角色下拉只让 `assignable` 的项可选，不可授的显示「bot 授不了这个身份组」但保留手填 ID。`web/src/api.ts` 同时补了 `RoleClaim` 类型与七个客户端函数，并在 `AchievementPanelFeature` / `ACHIEVEMENT_PANEL_FEATURES` / `DEFAULT_ACHIEVEMENT_PANEL` 里补上 `'claim'`——不补的话后台保存面板设置会把这个按钮丢掉。
+
+### 102.7 配置与数据
+
+- 没有新增环境变量，没有新的本地 JSON 文件；领取配置、领取记录、名额都在这一个 SQLite 文件里。
+- 发布常驻消息用的是 `DISCORD_BOT_TOKEN`，bot 需要在该频道有「发送消息」权限；不需要 Webhook。发布出来的是一条普通频道消息，bot 重启不会重发，也不会自动更新——改了配置要重新点一次「发布」（旧消息留在频道里，需要手动删）。
+- Workers 运行时没有 `publishClaimPanel` 注入，发布端点回 501；领取本身在 Workers 上只有后台入口可用（没有面板与常驻消息），与成就面板在 Workers 上的降级方式一致。
+
+### 102.8 验证
+
+- 定向：`test/node.role-claims.test.ts` 18 passed（配置 CRUD、门槛与名额文案、领取/退还、退还释放名额、期限、两人抢最后一名只放行一个、记录列表、跨服隔离）；`test/node.migrate.test.ts` 26 passed（52 个迁移执行、第二次全 skipped）；`test/achievements.panel.test.ts` 12 passed（默认按钮含 `claim` 且折成两行、下拉门槛/名额文案、空态、25 项截断、custom_id 往返、`publishClaimPanel` 请求形状）；`test/discord.handler.test.ts` 25 passed（面板领取按钮、公共消息下拉另开 ephemeral 详情、领取成功/退还失败文案、未接端口与空态）；`test/admin.crud.test.ts` 39 passed（路由清单含七条领取路由）。
+- 全量：主配置 112 files / 2039 passed；Node 配置 18 files / 211 passed + 2 skipped；`typecheck`、`typecheck:web` 均 exit 0；`privacy:scan` 0 命中。
+- 构建：`npm run build:web` 通过（产物名见 §99 的发布清单）。
+- 真实 Discord 的「发布常驻消息 → 选身份组 → 领取 → 退还」不在自动化范围内，部署后要用普通账号各点一次；自动化只覆盖处理器、视图构造与 store/service 语义。
+
+### 102.9 回滚
+
+- 没有新环境变量；退回 `music-clear-2` 时旧代码不认 `source='claim'`（`toGrant` 回落 `'achievement'`），`role_claims` 表与领取记录都保留但旧版不展示。面板首页的 `claim` 按钮会被旧版 `normalizePanelConfig` 丢弃，变回五个按钮；常驻领取消息的 `custom_id` 旧版解析不出来，点击只回「这个面板已经失效」；后台「成就」页没有领取分区。数据库不用动。
+- 只想停用功能：逐条把领取配置下架（`enabled=0`），或关掉面板的「领身份组」按钮（已发布的常驻消息仍在，点了会提示已下架）；已经发出去的角色不会自动收回。要连入口一起停，删掉频道里那条常驻消息即可。
+
