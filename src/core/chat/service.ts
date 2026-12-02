@@ -114,6 +114,8 @@ import {
   composeContextBody,
   MUSIC_TOOL_NAME,
   musicActionOf,
+  STICKER_TOOL_NAME,
+  stickerActionOf,
   readToolReply,
   replyOnlyTools,
   taggedHistory,
@@ -123,6 +125,7 @@ import { dropRefusalHistory } from './refusal-filter';
 import { replyToolsFor } from './reply-tool';
 import { IMAGE_MODEL_NAME, drawPromptOf, drawToolsFor, requestImage } from './image-tool';
 import { audioCallOf, audioToolsFor, executeAudioCall, presetMentionsAudioTool } from './audio-tool';
+import type { StickerAction, StickerOutcome, StickerPort, StickerSource } from '../stickers/types';
 import type { AudioCall } from './audio-tool';
 import type { AudioToolPort } from '../voice/audio';
 import type { MusicAction, MusicOutcome, MusicPort } from '../music/port';
@@ -173,6 +176,7 @@ export interface ChatServiceDeps {
   music?: MusicPort;
   /** 成就 / 雪花：只下发只读查询与免费签到，抽奖/购买只走斜杠命令 */
   achievements?: AchievementPort;
+  stickers?: StickerPort;
   /** 摘要模型；没接线或没有行 = 沿用聊天路由，行为与加这一层之前逐字相同 */
   summaryModel?: SummaryModelStore;
   providers: Record<ProviderId, LlmProvider>;
@@ -1356,6 +1360,18 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       }
     }
 
+    // 表情库工具：只有这个服务器读得出清单才下发；读失败就当没配，本轮照旧聊天。
+    let stickerDescription = '';
+    if (contextToolMode && deps.stickers !== undefined && deps.stickers.available(ctx.guildId)) {
+      try {
+        stickerDescription = (await deps.stickers.describe(ctx.guildId)).trim();
+      } catch (error) {
+        console.warn(
+          '[chat] 读取表情库状态失败，本轮不下发 stickers 工具：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+        );
+      }
+    }
+
     // 第四层是后台可编辑的「内置默认」，本身也分层 channel > guild > global；
     // 三层都没有才回落到代码里的 DEFAULT_PROMPT（§43）
     const fallback = resolveFallbackPrompt(
@@ -1593,7 +1609,11 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       : '';
     const contextToolFields: Pick<LlmRequest, 'tools' | 'toolChoice'> = contextToolMode
       ? {
-          tools: [...buildContextTools(contextBody, musicDescription, achievementDescription), ...drawTools, ...audioTools],
+          tools: [
+            ...buildContextTools(contextBody, musicDescription, achievementDescription, stickerDescription),
+            ...drawTools,
+            ...audioTools,
+          ],
           toolChoice: 'auto',
         }
       : {};
@@ -1625,6 +1645,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       ' systemLen=' + system.length +
       ' music=' + (musicDescription === '' ? 'off' : 'on') +
       ' achievements=' + (achievementDescription === '' ? 'off' : 'on') +
+      ' stickers=' + (stickerDescription === '' ? 'off' : 'on') +
       ' guide=' + guide.scope +
       ' hist=' + String(historyMaxMessages) +
       ' sum=' + String(summaryEveryMessages) +
@@ -1731,6 +1752,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           let musicOutcome: MusicOutcome | null = null;
           let achievementAction: ReturnType<typeof achievementActionOf> = null;
           let achievementOutcome: AchievementOutcome | null = null;
+          let stickerAction: StickerAction | null = null;
+          let stickerOutcome: StickerOutcome | null = null;
           let imageResult: TurnResult['image'];
           let audioResult: TurnResult['audio'];
           if (contextToolMode) {
@@ -1763,6 +1786,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
                 (call) =>
                   call.name !== MUSIC_TOOL_NAME &&
                   call.name !== ACHIEVEMENT_TOOL_NAME &&
+                  call.name !== STICKER_TOOL_NAME &&
                   !drawTools.some((tool) => tool.function.name === call.name) &&
                   !audioTools.some((tool) => tool.function.name === call.name),
               )
@@ -1841,12 +1865,57 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
               emit(achievementOutcome.ok ? 'info' : 'warn', 'chat', detail);
               console.info('[chat] ' + detail);
             }
+            // 表情库：grab 会往库里写一行，也是副作用工具，同样一轮只做一种；send 会把图当附件贴出来。
+            stickerAction =
+              musicAction === null && achievementAction === null && stickerDescription !== ''
+                ? stickerActionOf(first.calls)
+                : null;
+            if (stickerAction !== null && deps.stickers !== undefined) {
+              // 抓取的目标是被回复的那条消息：模型看不到消息 id，缺省用触发这句的那条。
+              const source: StickerSource = {
+                userId: ctx.userId,
+                userName: ctx.userName,
+                channelId: ctx.channelId,
+                replyMessageId: ctx.replyTo?.messageId ?? '',
+                messageId: ctx.userDiscordId ?? '',
+              };
+              try {
+                stickerOutcome = await deps.stickers.execute(ctx.guildId, stickerAction, source);
+              } catch (error) {
+                stickerOutcome = {
+                  ok: false,
+                  message: '表情库操作失败了：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+                };
+              }
+              const detail =
+                '表情库工具 action=' + stickerAction.action +
+                ' query=' + (stickerAction.query === undefined ? '-' : stickerAction.query.slice(0, 120)) +
+                ' ok=' + String(stickerOutcome.ok) +
+                ' image=' + (stickerOutcome.image === undefined ? 'off' : 'on');
+              emit(stickerOutcome.ok ? 'info' : 'warn', 'chat', detail);
+              console.info('[chat] ' + detail);
+              // send 的图直接挂到这一轮的附件上，与画图走同一条发送链路。
+              if (stickerOutcome.image !== undefined) {
+                imageResult = {
+                  data: stickerOutcome.image.data,
+                  mime: stickerOutcome.image.mime,
+                  prompt: stickerOutcome.image.prompt,
+                };
+              }
+            }
             // 画图那一轮：正文不从工具参数里抠——图出来之后再用一次请求让主模型写（见下方）
-            drawPrompt = musicAction === null && achievementAction === null ? drawPromptOf(first.calls) : null;
+            drawPrompt =
+              musicAction === null && achievementAction === null && stickerAction === null
+                ? drawPromptOf(first.calls)
+                : null;
             // 一轮只执行一种媒体工具：画图优先，避免同一轮既生图又生音频把时延和费用翻倍
             // audioTools 为空说明这一轮没下发音频工具，模型即使拼出同名调用也不认
             audioCall =
-              musicAction === null && achievementAction === null && drawPrompt === null && audioTools.length > 0
+              musicAction === null &&
+              achievementAction === null &&
+              stickerAction === null &&
+              drawPrompt === null &&
+              audioTools.length > 0
                 ? audioCallOf(first.calls)
                 : null;
             // 只调了音乐、正文一个字都没写：动作已经发生，再让主模型用角色口吻补一句。
@@ -1900,12 +1969,38 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
               raw = line.text.trim() === '' ? achievementOutcome.message : line.text;
               finishReason = line.finishReason;
             }
+            // 表情库同理：抓取已经落库、贴图已经挂到附件上，正文空了不能让下面重试再抓一次。
+            if (stickerOutcome !== null && raw.trim() === '') {
+              const lineRequest: LlmRequest = {
+                model: model.model,
+                system: contextReplySystem,
+                messages: [
+                  ...messages,
+                  {
+                    role: 'user',
+                    content:
+                      '（系统已执行表情库操作：' + stickerOutcome.message + '）' +
+                      '请照设定写这一轮的正文，不要描述调用工具的过程。',
+                  },
+                ],
+                ...(images.length > 0 ? { images } : {}),
+                ...sampling,
+                ...contextReplyFields,
+                ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+              };
+              if (temperature !== undefined) lineRequest.temperature = temperature;
+              if (maxTokens !== undefined) lineRequest.maxTokens = maxTokens;
+              const line = await streamContext(lineRequest);
+              raw = line.text.trim() === '' ? stickerOutcome.message : line.text;
+              finishReason = line.finishReason;
+            }
             // §59 补交付：一个字正文都没交、却调过工具（线上就是只调了 context 交白卷）——
             // 再问一次，这一回合没有 context 可调，只能把正文写进 story_reply。
             // 仍然空才交给下面那条空回判定（原地重试，见 catch）。音乐调用不走这里：动作已发生，重试会重复执行。
             if (
               musicAction === null &&
               achievementAction === null &&
+              stickerAction === null &&
               drawPrompt === null &&
               audioCall === null &&
               raw.trim() === '' &&

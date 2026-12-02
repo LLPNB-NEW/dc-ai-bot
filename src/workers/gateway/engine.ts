@@ -40,6 +40,7 @@ import {
 import { createChatService } from '../../core/chat/service';
 import type { MusicPort } from '../../core/music/port';
 import type { AchievementPort } from '../../core/achievements/types';
+import type { StickerPort } from '../../core/stickers/types';
 import { createProviders } from '../../core/providers/index';
 import { expandBroadcast } from '../../core/chat/react';
 import type { SqlDatabase } from '../../core/db/sql';
@@ -126,6 +127,8 @@ export interface GatewayEngineHost extends GatewayHost {
   musicPort?: () => MusicPort | undefined;
   /** Node 成就端口：普通消息的发言/关键词统计走这里，不吞消息；Workers 不注入 */
   achievementPort?: () => AchievementPort | undefined;
+  /** Node 表情库端口：聊天的 stickers 工具用它抓图、贴图；Workers 不注入 */
+  stickerPort?: () => StickerPort | undefined;
   /** 普通消息观察钩子：在「要不要回」判断之前触发，返回的 Promise 由宿主 waitUntil 兜住 */
   onMessageObserved?: (message: IncomingMessage) => Promise<void> | void;
 }
@@ -149,7 +152,7 @@ export const GATEWAY_STATUS_PATH = '/status';
 export const GATEWAY_SHUTDOWN_PATH = '/shutdown';
 
 /** 引擎版本标记：DO 在每次 alarm 打一次、Node 宿主启动时打一次，用来确认线上跑的是哪一版 */
-export const GATEWAY_BUILD = 'role-claims-5';
+export const GATEWAY_BUILD = 'sticker-library-1';
 
 /** 握手看门狗：连上了却一直没等到 HELLO 时，靠这次 alarm 把宿主再唤醒一次 */
 const HANDSHAKE_WATCHDOG_MS = 15000;
@@ -689,6 +692,7 @@ class GatewayEngineCore {
         // 音乐端口同样是懒取：Node 宿主在网关之后才建音乐服务，消息到达时闭包已经完成赋值
         music: this.#host.musicPort?.(),
         achievements: this.#host.achievementPort?.(),
+        stickers: this.#host.stickerPort?.(),
         providers: providers(),
         config: MESSAGE_CHAT_CONFIG,
         // 自动摘要走宿主的 waitUntil：回复已经发出，摘要不占回复时延

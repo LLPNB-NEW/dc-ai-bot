@@ -6,6 +6,7 @@ import {
   CONTEXT_TOOL_TURN,
   MUSIC_TOOL_NAME,
   REPLY_TOOL_NAME,
+  STICKER_TOOL_NAME,
   accumulateToolCalls,
   buildContextTools,
   budgetedHistory,
@@ -14,6 +15,7 @@ import {
   readToolReply,
   musicActionOf,
   replyOnlyTools,
+  stickerActionOf,
 } from '../src/core/chat/context-tool';
 import type { ChatTool, ChatToolCall, ToolCallDelta } from '../src/core/types';
 
@@ -340,5 +342,35 @@ describe('§音乐工具：模型自己判断该不该点歌', () => {
     expect(
       musicActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'play', query: '晴天', replace: 'yes' }))]),
     ).toEqual({ action: 'play', query: '晴天' });
+  });
+});
+
+describe('§105 表情库工具：抓图与贴图都交给模型自己决定', () => {
+  it('第三个描述为空时不出现，给了才追加 stickers，参数只有 action 与 query', () => {
+    const tools = buildContextTools('上下文', '', '', '库里 2 张：cat、dog');
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      CONTEXT_TOOL_NAME,
+      REPLY_TOOL_NAME,
+      STICKER_TOOL_NAME,
+    ]);
+    expect(tools[2]?.function.description).toBe('机器人自己的表情库。\n\n当前状态：\n库里 2 张：cat、dog');
+
+    const params = parametersOf(tools[2] as ChatTool);
+    expect(Object.keys(params.properties).sort()).toEqual(['action', 'query']);
+    expect((params.properties.action as { enum: string[] }).enum).toEqual(['grab', 'send', 'list']);
+    expect(params.required).toEqual(['action']);
+  });
+
+  it('解析 grab / send / list：query 去空白，非法 action 与坏 JSON 返回 null', () => {
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'grab' }))])).toEqual({ action: 'grab' });
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'send', query: ' cat ' }))])).toEqual({
+      action: 'send',
+      query: 'cat',
+    });
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'list' }))])).toEqual({ action: 'list' });
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'delete' }))])).toBeNull();
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, '{"action":')])).toBeNull();
+    expect(stickerActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'grab' }))])).toBeNull();
+    expect(stickerActionOf([])).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ import { withAuthorPrefix } from '../src/core/chat/line';
 import type { ReactionModelStore } from '../src/core/ports';
 import type { AudioToolPort } from '../src/core/voice/audio';
 import type { AchievementOutcome, AchievementPort, ShopItem } from '../src/core/achievements/types';
+import type { StickerOutcome, StickerPort, StickerSource } from '../src/core/stickers/types';
 import type { MusicAction, MusicPort, MusicStatus } from '../src/core/music/port';
 import type {
   ChannelMemoryConfig,
@@ -244,6 +245,15 @@ function achievementPort(overrides: Partial<AchievementPort> = {}): AchievementP
   return { ...base, ...overrides } as unknown as AchievementPort;
 }
 
+function stickerPort(overrides: Partial<StickerPort> = {}): StickerPort {
+  const base = {
+    available: () => true,
+    describe: async () => '库里 1 张：cat',
+    execute: async (): Promise<StickerOutcome> => ({ ok: true, message: '贴了「cat」。' }),
+  };
+  return { ...base, ...overrides } as unknown as StickerPort;
+}
+
 const FIXED_NOW = '2026-10-25T03:00:00.000Z';
 /** FIXED_NOW 的北京时间（UTC+8）戳前缀：本轮这句话必须带它 */
 const STAMP = '[10-25 11:00] ';
@@ -324,6 +334,8 @@ function makeHarness(input: {
   music?: MusicPort;
   /** 成就端口；不给 = achievements 工具不下发 */
   achievements?: AchievementPort;
+  /** 表情库端口；不给 = stickers 工具不下发 */
+  stickers?: StickerPort;
 }): Harness {
   const progress: string[] = [];
   const promptKeys: ScopedKey[] = [];
@@ -532,6 +544,7 @@ function makeHarness(input: {
     ...(input.audio === undefined ? {} : { audio: input.audio }),
     ...(input.music === undefined ? {} : { music: input.music }),
     ...(input.achievements === undefined ? {} : { achievements: input.achievements }),
+    ...(input.stickers === undefined ? {} : { stickers: input.stickers }),
     ...(input.promptInjections === undefined
       ? {}
       : {
@@ -4839,6 +4852,113 @@ describe('§成就工具：聊天里查询与签到', () => {
       routes: { global: ROUTE },
       channelMemory: memoryConfig({ contextTool: true }),
       achievements: achievementPort({ available: () => false }),
+    });
+
+    await createChatService(harness.deps).run(CTX);
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
+  });
+});
+
+describe('§105 表情库工具：聊天里抓图与贴图', () => {
+  it('send 把库里的图当附件发出，正文为空时补交付一次并带上真实结果', async () => {
+    const calls: string[] = [];
+    const requests: LlmRequest[] = [];
+    let streamCalls = 0;
+    const stickers = stickerPort({
+      execute: async (_guildId, action) => {
+        calls.push(action.action + ':' + (action.query ?? ''));
+        return {
+          ok: true,
+          message: '贴了「cat」。',
+          image: { data: Uint8Array.from([1, 2, 3]), mime: 'image/png', prompt: '库表情：cat' },
+        };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', async () => {
+          streamCalls += 1;
+          return streamCalls === 1
+            ? { text: '', toolCalls: [{ name: 'stickers', arguments: JSON.stringify({ action: 'send', query: 'cat' }) }] }
+            : {
+                text: '',
+                toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '给你这张。' }) }],
+              };
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      channelMemory: memoryConfig({ contextTool: true }),
+      stickers,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '把 cat 贴出来' });
+
+    expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply', 'stickers']);
+    expect(requests[0]?.tools?.[2]?.function.description).toContain('库里 1 张：cat');
+    expect(calls).toEqual(['send:cat']);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.messages.at(-1)?.content).toContain('系统已执行表情库操作：贴了「cat」。');
+    expect(result.image).toEqual({ data: Uint8Array.from([1, 2, 3]), mime: 'image/png', prompt: '库表情：cat' });
+    expect(result.text).toBe('给你这张。');
+  });
+
+  it('grab 抓的是被回复的那条，来源里的消息 id 与频道都对得上', async () => {
+    const seen: StickerSource[] = [];
+    const stickers = stickerPort({
+      execute: async (_guildId, action, source): Promise<StickerOutcome> => {
+        seen.push(source);
+        return { ok: true, message: action.action === 'grab' ? '抓到 1 张：cat' : '贴了「cat」。' };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', {
+          text: '',
+          toolCalls: [
+            { name: 'stickers', arguments: JSON.stringify({ action: 'grab' }) },
+            { name: 'story_reply', arguments: JSON.stringify({ game_content: '收好啦。' }) },
+          ],
+        }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+      stickers,
+    });
+
+    await createChatService(harness.deps).run({
+      ...CTX,
+      userText: '抓一下',
+      userDiscordId: 'trigger-1',
+      replyTo: { messageId: 'quoted-9', author: '阿天', authorId: 'u2', content: '图' },
+    });
+
+    expect(seen).toEqual([
+      {
+        userId: 'u1',
+        userName: '阿天',
+        channelId: 'c1',
+        replyMessageId: 'quoted-9',
+        messageId: 'trigger-1',
+      },
+    ]);
+  });
+
+  it('端口说本服没有表情库时不下发 stickers 工具', async () => {
+    const requests: LlmRequest[] = [];
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': toolProvider('openai-compat', {
+          text: '',
+          toolCalls: [{ name: 'story_reply', arguments: JSON.stringify({ game_content: '正文' }) }],
+        }, { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      channelMemory: memoryConfig({ contextTool: true }),
+      stickers: stickerPort({ available: () => false }),
     });
 
     await createChatService(harness.deps).run(CTX);

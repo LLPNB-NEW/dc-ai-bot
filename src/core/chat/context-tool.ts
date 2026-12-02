@@ -1,5 +1,6 @@
 import type { ChatTool, ChatToolCall, ToolCallDelta } from '../types';
 import type { MusicAction, MusicActionKind, MusicRepeatMode } from '../music/port';
+import type { StickerAction, StickerActionKind } from '../stickers/types';
 
 /**
  * §55 上下文工具模式：把预设正文、长期记忆摘要与最近历史整份塞进一个工具的描述里，
@@ -196,7 +197,12 @@ export function accumulateToolCalls(chunks: Iterable<ToolCallDelta>): ChatToolCa
  * 工具定义：context 本体（描述就是整份上下文）+ 回复工具。
  * context 的唯一参数是 query：模型只是想「翻一下设定」时也得有个参数可填，语义上留空 = 全读。
  */
-export function buildContextTools(body: string, musicDescription = '', achievementDescription = ''): ChatTool[] {
+export function buildContextTools(
+  body: string,
+  musicDescription = '',
+  achievementDescription = '',
+  stickerDescription = '',
+): ChatTool[] {
   const tools: ChatTool[] = [
     {
       type: 'function',
@@ -217,6 +223,8 @@ export function buildContextTools(body: string, musicDescription = '', achieveme
   if (musicDescription.trim() !== '') tools.push(musicToolDefinition(musicDescription));
   // 成就工具只做只读查询与免费签到：抽奖、购买只存在于 /xiaoxue 面板，模型没有扣雪花的权限。
   if (achievementDescription.trim() !== '') tools.push(achievementToolDefinition(achievementDescription));
+  // 表情库工具：抓取是写操作，服务层还会再验一次管理员权限；这里只负责把库里的名字带给模型。
+  if (stickerDescription.trim() !== '') tools.push(stickerToolDefinition(stickerDescription));
   return tools;
 }
 
@@ -377,6 +385,57 @@ export function musicActionOf(calls: readonly ChatToolCall[]): MusicAction | nul
   if (repeat !== undefined) result.repeat = repeat;
   if (priority !== undefined) result.priority = priority;
   if (replace !== undefined) result.replace = replace;
+  return result;
+}
+
+/** 表情库工具名：抓取、贴图、看清单 */
+export const STICKER_TOOL_NAME = 'stickers';
+
+const STICKER_ACTIONS: readonly StickerActionKind[] = ['grab', 'send', 'list'];
+
+/**
+ * 工具描述只留技术标签和实时状态（库里有哪几张）：什么时候抓、抓哪条由预设里的表情段负责。
+ * grab 的目标消息由服务层从「被回复的那条」取，模型不需要也不应该自己编消息 id。
+ */
+export function stickerToolDefinition(description: string): ChatTool {
+  return {
+    type: 'function',
+    function: {
+      name: STICKER_TOOL_NAME,
+      description: '机器人自己的表情库。\n\n当前状态：\n' + description,
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['grab', 'send', 'list'],
+            description: 'grab 把被回复消息里的图/贴图/表情/图片链接抓进库；send 把库里的一张当附件贴出来；list 看库里有什么',
+          },
+          query: { type: 'string', description: 'send 时的表情名字（库里显示的那个）；grab/list 可留空' },
+        },
+        required: ['action'],
+      },
+    },
+  };
+}
+
+/** 解析 stickers 调用；非法 action 返回 null（调用方当没调过，不执行任何副作用）。 */
+export function stickerActionOf(calls: readonly ChatToolCall[]): StickerAction | null {
+  const call = calls.find((item) => item.name === STICKER_TOOL_NAME);
+  if (call === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const action = readActionField(record, 'action') as StickerActionKind;
+  if (!STICKER_ACTIONS.includes(action)) return null;
+  const query = readActionField(record, 'query');
+  const result: StickerAction = { action };
+  if (query !== '') result.query = query;
   return result;
 }
 

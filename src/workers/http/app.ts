@@ -50,7 +50,9 @@ import {
 import type { MusicPort } from '../../core/music/port';
 import { registerMusicRoutes } from './music-routes';
 import type { AchievementPort } from '../../core/achievements/types';
+import type { StickerAdminPort } from '../../core/stickers/types';
 import { registerAchievementRoutes } from './achievement-routes';
+import { registerStickerRoutes } from './sticker-routes';
 import type { PresetImportStore } from '../db/d1-repository';
 import { clampPgErrorsLimit, PG_ERRORS_DEFAULT_LIMIT, PgErrorsUnavailableError, type PgErrorsSource } from '../../core/pg-errors';
 import {
@@ -446,6 +448,8 @@ export interface AdminAppDeps {
   achievements?: AchievementPort;
   /** 把领取面板发到频道；要 bot token，Workers 不装配时 /claims/:id/publish 回 501 */
   publishClaimMessage?: (guildId: string, claimId: string) => Promise<{ messageId: string; edited: boolean }>;
+  /** 表情库管理；抓取与贴图只在聊天工具里，Workers 不装配时整组 /api/stickers 回 501 */
+  stickers?: StickerAdminPort;
   /** §35：按时间范围补记一段记忆（不动游标）；未接线时 backfill 端点回 501 */
   backfillSummary?: (key: ChannelKey, range: TimeRange) => Promise<BackfillOutcome | null>;
   /** §26.4：频道级记忆配置；没有行时按 memoryDefaults 临时拼一份（updatedAt 空串） */
@@ -3559,6 +3563,7 @@ export function createAdminApp(deps: AdminAppDeps): Hono {
 
   registerMusicRoutes(app, deps.music);
   registerAchievementRoutes(app, deps.achievements, deps.publishClaimMessage);
+  registerStickerRoutes(app, deps.stickers);
 
   return app;
 }

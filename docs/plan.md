@@ -24,6 +24,7 @@
 | ~~P13~~ | ~~常驻领取消息可编辑~~ **已完成**（`role-claims-2`）：后台「成就 → 领取」顶部新增卡片，可编标题/正文/页脚并记住频道与消息 id；再点发布是 PATCH 原消息，消息被删（404）才重发；迁移 `0053_role_claim_panel.sql` 新建 `role_claim_panels`，总数 53（已被 P14 取代） | `docs/architecture.md` §103；`test/node.role-claims.test.ts` 21 例、`test/achievements.panel.test.ts` 14 例 | — | — |
 | ~~P15~~ | ~~领取按钮文案可编辑~~ **已完成**（`role-claims-4`）：每条领取配置多两列 `panel_claim_label` / `panel_drop_label`，留空回落「领取」「退还」；常驻消息与 `/xiaoxue` 详情卡共用这条配置上的文案；后台编辑区多两个输入框；迁移 `0055_role_claim_buttons.sql`，总数 55 | `docs/architecture.md` §104；`test/achievements.panel.test.ts` 14 例、`test/node.role-claims.test.ts` 21 例 | — | — |
 | ~~P16~~ | ~~点击常驻消息不再改写它~~ **已完成**（`role-claims-5`）：常驻领取消息上的领取/退还改按「只回点击者」ack（`type:5` + `flags:64`），结果走一条 ephemeral 补充消息，公共消息一个字不改（此前 `type:6` + `PATCH …/messages/@original` 会把公共消息换成最后点击者的结果）；`/xiaoxue` 面板内其它动作仍编辑那张 ephemeral 面板；无新迁移，总数 55 | `docs/architecture.md` §104；`test/discord.handler.test.ts` 25 例 | — | — |
+| ~~P17~~ | ~~表情库（抓图 / 贴图）~~ **已完成**（`sticker-library-1`）：聊天里回复一张图、贴图、自定义表情或图片链接，说「抓表情」就收进这个服务器自己的表情库，说「贴 名字」把库里那张当附件发出来；写入限管理员（ADMINISTRATOR / MANAGE_GUILD），单图 ≤ 512KB、每服 ≤ 300 张、按 sha256 去重，下载只放行公网 http(s)；存储是 SQLite 里 base64 TEXT（双运行时同一张表），命名复用表情认图链路、失败按来源名兜底；后台「表情」页多「表情库」分区（缩略图、改名、备注、删除）；迁移 `0056_sticker_library.sql`，总数 56 | `docs/architecture.md` §105；`test/stickers.core.test.ts` 6 例、`test/node.stickers.test.ts` 5 例、`test/chat.service.test.ts` 3 例 | — |
 | ~~P14~~ | ~~一个身份组一条常驻消息~~ **已完成**（`role-claims-3`）：频道、消息 id 与标题/正文/页脚从「整服一份」下沉到每条领取配置；后台每条配置各自「发布」，再点就是 PATCH 同一条，消息被删（404）才重发，换频道自动清空消息 id；`/xiaoxue` 面板仍是一张清单加下拉；迁移 `0054_role_claim_messages.sql` 给 `role_claims` 加五列并把旧整服文案铺给每条配置，删除 `role_claim_panels`，总数 54 | `docs/architecture.md` §104；`test/node.role-claims.test.ts` 21 例、`test/achievements.panel.test.ts` 14 例 | — | — |
 | ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6）；第二轮 `music-clear-2` 发现预设在这套上下文工具模式下不进 `system`，改成聊天层按原话纠正 `stop`/`play`/无调用（§101.7） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例、`test/chat.service.test.ts` 兜底 4 例 | — | — |
 
@@ -33,13 +34,14 @@
 2. **P3 / P4 两块大的**：P2 已在 `music-store-1` 交付（§98），下一步要么先定图片留存策略（P3），要么先确认 QQ 开放平台的富媒体上行权限（P4）。
 3. **音乐多服务器**已在 `music-rooms-1` 交付（§100），**清空待播队列**随后在 `music-clear-1` 补上（§101），第二轮在 `music-clear-2` 加了按原话纠正的兜底（§101.7）：后台先选服务器再管房间，`music-settings.json` 自动从 v1 升 v2，没有新迁移；部署后到「音乐」页把要放歌的服务器逐台启用并选默认频道，队列要换血就点「清空队列」或在聊天里说「清空队列再放这个歌单」。
 4. **领取身份组**已在 `role-claims-1` 交付（§102），常驻消息先做成整服一条可编辑（`role-claims-2`，§103），再改成**一个身份组一条**（`role-claims-3`，§104），按钮文案也按条可改（`role-claims-4`，仍见 §104）：后台「成就」页新「领取」分区，面板与常驻消息两处入口；部署后到后台把身份组逐条上架，给每条填频道 ID 与文案，先保存再「发布常驻消息」，两个按钮的文案也在这里改（留空 = 领取 / 退还），之后改文案再点发布应编辑同一条，最后用普通账号各点一次领取与退还。成员点击的结果只回给本人，公共消息不会被改（`role-claims-5`）。旧的整服清单消息不再由代码维护，自己删掉即可。
-5. **告一段落**：P9 已交付（§99），文档、门牌、测试三处对齐；剩余 P5–P7 都是「有前置条件才动」的类型，没前置就摆着；P8 已作废（EC2 退役，现役形态见 `docs/hosting.md` §14.0）。
+5. **表情库**已在 `sticker-library-1` 交付（§105）：部署后到后台「表情」页确认「表情库」分区能打开，然后在聊天里回复一张图对机器人说「抓表情」、再说「贴 名字」，最后用普通账号试一次（应提示只有管理员能加）。预设里没有专门的表情段，模型按工具描述自己判断；想让「抓表情」「贴 xxx」更稳，可在预设里补一段写清这两个说法。
+6. **告一段落**：P9 已交付（§99），文档、门牌、测试三处对齐；剩余 P5–P7 都是「有前置条件才动」的类型，没前置就摆着；P8 已作废（EC2 退役，现役形态见 `docs/hosting.md` §14.0）。
 
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'role-claims-5'`（`src/workers/gateway/engine.ts:152`）与 `docs/hosting.md:12` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 112 文件 / 2041 例；Node 18 文件 / 214 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 55。
+- 门牌：`GATEWAY_BUILD = 'sticker-library-1'`（`src/workers/gateway/engine.ts:155`）与 `docs/hosting.md:12` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 113 文件 / 2052 例；Node 19 文件 / 219 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 56。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 

@@ -954,6 +954,94 @@ export function deleteEmojiAlias(guildId: string, alias: string): Promise<{ ok: 
   return request<{ ok: boolean }>('DELETE', '/api/emoji-aliases?' + params.toString());
 }
 
+// 表情库：机器人自己抓到的表情图（附件 / 贴图 / 表情 / 链接），后台改名、改备注、删除。
+export type StickerSourceKind = 'attachment' | 'sticker' | 'emoji' | 'link';
+
+export interface StickerEntry {
+  id: string;
+  guildId: string;
+  name: string;
+  description: string;
+  sourceKind: StickerSourceKind;
+  sourceUrl: string; // 抓取来源地址，可能为空串
+  mediaType: string; // image/png | image/jpeg | image/webp | image/gif | image/apng
+  bytes: number;
+  createdBy: string; // 抓取人的显示名
+  createdAt: string; // ISO
+  sentCount: number; // 被贴出去过几次
+}
+
+// 没见过的来源按 attachment 兜底，标签永远有值可显示。
+function toStickerSourceKind(raw: unknown): StickerSourceKind {
+  if (raw === 'sticker' || raw === 'emoji' || raw === 'link') return raw;
+  return 'attachment';
+}
+
+// 坏形状（没有 id）的行直接丢掉：列表里不出现渲染不出缩略图的空壳。
+function toStickerEntry(raw: unknown): StickerEntry | null {
+  const source = toRecord(raw);
+  const id = toNonEmptyString(source.id);
+  if (id === null) return null;
+  return {
+    id,
+    guildId: toNonEmptyString(source.guildId) ?? '',
+    name: toNonEmptyString(source.name) ?? '',
+    description: toNonEmptyString(source.description) ?? '',
+    sourceKind: toStickerSourceKind(source.sourceKind),
+    sourceUrl: toNonEmptyString(source.sourceUrl) ?? '',
+    mediaType: toNonEmptyString(source.mediaType) ?? '',
+    bytes: toCount(source.bytes),
+    createdBy: toNonEmptyString(source.createdBy) ?? '',
+    createdAt: toNonEmptyString(source.createdAt) ?? '',
+    sentCount: toCount(source.sentCount),
+  };
+}
+
+/** GET /api/stickers?guildId= 回 { ok: true, stickers }；坏条目丢弃，不让列表渲染出 undefined。 */
+export async function fetchStickers(guildId: string): Promise<StickerEntry[]> {
+  const result = await request<{ stickers?: unknown[] }>(
+    'GET',
+    '/api/stickers?guildId=' + encodeURIComponent(guildId),
+  );
+  const raw: unknown[] = Array.isArray(result.stickers) ? result.stickers : [];
+  const items: StickerEntry[] = [];
+  for (const entry of raw) {
+    const item = toStickerEntry(entry);
+    if (item !== null) items.push(item);
+  }
+  return items;
+}
+
+/** PATCH /api/stickers/:id 只改名字与备注，回保存后的整条。 */
+export async function renameSticker(
+  guildId: string,
+  id: string,
+  name: string,
+  description: string,
+): Promise<StickerEntry> {
+  const result = await request<{ sticker?: unknown }>(
+    'PATCH',
+    '/api/stickers/' + encodeURIComponent(id),
+    { guildId, name, description },
+  );
+  const sticker = toStickerEntry(result.sticker);
+  if (sticker === null) throw new Error('保存失败：服务端没有返回这条表情');
+  return sticker;
+}
+
+/** DELETE /api/stickers/:id?guildId= 删掉一条抓到的表情。 */
+export async function deleteSticker(guildId: string, id: string): Promise<void> {
+  await request<Record<string, unknown>>(
+    'DELETE',
+    '/api/stickers/' + encodeURIComponent(id) + '?guildId=' + encodeURIComponent(guildId),
+  );
+}
+
+/** 只喂给 <img src>：鉴权走同源 cookie，这里不发任何请求。 */
+export function stickerFileUrl(guildId: string, id: string): string {
+  return '/api/stickers/' + encodeURIComponent(id) + '/file?guildId=' + encodeURIComponent(guildId);
+}
+
 // §25.2/§25.3 后台手动改摘要：字段与后端 ConversationSummary 逐字对齐（web 侧本地定义，不跨 web 根 import）。
 export interface ConversationSummary {
   guildId: string;

@@ -1,0 +1,112 @@
+/**
+ * 表情库后台接口：只驱动 StickerAdminPort，不 import node:*。
+ * 未装配时整组回 501；抓取与贴图只发生在聊天工具里，这里只做列表、改名、删除、取原图。
+ */
+import type { Context, Hono } from 'hono';
+
+import type { StickerAdminPort } from '../../core/stickers/types';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function readBody(c: Context): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await c.req.json();
+    return isRecord(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+function readText(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function readGuildId(c: Context, body?: Record<string, unknown> | null): string {
+  const fromQuery = c.req.query('guildId');
+  if (typeof fromQuery === 'string' && fromQuery.trim() !== '') return fromQuery.trim();
+  return body === undefined || body === null ? '' : readText(body, 'guildId');
+}
+
+function badRequest(c: Context): Response {
+  return c.json({ error: 'BAD_REQUEST' }, 400);
+}
+
+function unavailable(c: Context): Response {
+  return c.json({ error: 'STICKERS_UNAVAILABLE' }, 501);
+}
+
+function failure(c: Context, error: unknown): Response {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/不能为空|找不到/.test(message)) return c.json({ error: 'BAD_REQUEST', message }, 400);
+  return c.json({ error: 'STICKERS_FAILED', message }, 500);
+}
+
+export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | undefined): void {
+  app.get('/api/stickers', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    if (guildId === '') return badRequest(c);
+    try {
+      const list = await stickers.list(guildId);
+      return c.json({ ok: true, stickers: list });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 原图：后台用 <img src> 直接指向这里；data 只在库里是 base64，出站转回字节。
+  app.get('/api/stickers/:id/file', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
+    try {
+      const found = await stickers.read(guildId, id);
+      if (found === null) return c.json({ error: 'STICKER_NOT_FOUND' }, 404);
+      // 复制成新的 Uint8Array：Hono 的 c.body 只收 ArrayBuffer 背后的字节
+      const bytes = new Uint8Array(found.data.byteLength);
+      bytes.set(found.data);
+      return c.body(bytes, 200, {
+        'Content-Type': found.entry.mediaType,
+        'Content-Length': String(bytes.byteLength),
+        // 改名不改字节：按 id 缓存几分钟，后台翻页不用重复下载
+        'Cache-Control': 'private, max-age=300',
+      });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.patch('/api/stickers/:id', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    const id = c.req.param('id').trim();
+    if (body === null || guildId === '' || id === '') return badRequest(c);
+    try {
+      const sticker = await stickers.rename(guildId, id, {
+        name: readText(body, 'name'),
+        description: readText(body, 'description'),
+      });
+      return c.json({ ok: true, sticker });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.delete('/api/stickers/:id', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const guildId = readGuildId(c);
+    const id = c.req.param('id').trim();
+    if (guildId === '' || id === '') return badRequest(c);
+    try {
+      await stickers.remove(guildId, id);
+      return c.json({ ok: true });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+}

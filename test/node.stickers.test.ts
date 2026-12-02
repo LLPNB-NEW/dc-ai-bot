@@ -1,0 +1,244 @@
+/// <reference types="node" />
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { SqlDatabase } from '../src/core/db/sql';
+import type { KeyRepository, ReactionModelStore } from '../src/core/ports';
+import type { LlmProvider, ProviderId } from '../src/core/types';
+import { runMigrations } from '../src/node/db/migrate';
+import { createSqliteDatabase } from '../src/node/db/sqlite';
+import { createStickerService, type StickerService } from '../src/node/stickers/service';
+
+const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+const GUILD = 'guild-1';
+const USER = 'user-1';
+const CHANNEL = 'channel-1';
+const MESSAGE = 'message-1';
+const API = 'https://discord.test';
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const GIF = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61];
+
+let dir = '';
+let db: SqlDatabase;
+let seq = 0;
+let admin: boolean;
+let messageStatus: number;
+let messagePayload: Record<string, unknown>;
+
+type Handler = (url: URL) => Response | null;
+
+function stubFetch(handler: Handler): typeof fetch {
+  return (async (input: RequestInfo | URL): Promise<Response> => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const response = handler(new URL(raw));
+    if (response === null) throw new Error('unexpected fetch ' + raw);
+    return response;
+  }) as unknown as typeof fetch;
+}
+
+function json(data: unknown): Response {
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function image(bytes: number[], mediaType: string): Response {
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: { 'content-type': mediaType, 'content-length': String(bytes.length) },
+  });
+}
+
+function handler(url: URL): Response | null {
+  const path = url.pathname;
+  if (path === '/guilds/' + GUILD + '/members/' + USER) return json({ roles: admin ? ['role-admin'] : [] });
+  if (path === '/guilds/' + GUILD + '/roles') {
+    return json(admin ? [{ id: 'role-admin', permissions: String(1n << 5n) }] : []);
+  }
+  if (path === '/channels/' + CHANNEL + '/messages/' + MESSAGE) {
+    if (messageStatus !== 200) return new Response('', { status: messageStatus });
+    return json(messagePayload);
+  }
+  if (url.host === 'cdn.discordapp.com' && path.endsWith('.png')) return image(PNG, 'image/png');
+  if (url.host === 'media.discordapp.net' && path.endsWith('.gif')) return image(GIF, 'image/gif');
+  return null;
+}
+
+function source(overrides: Partial<{ replyMessageId: string; messageId: string; channelId: string }> = {}) {
+  return {
+    userId: USER,
+    userName: '阿天',
+    channelId: CHANNEL,
+    replyMessageId: MESSAGE,
+    messageId: 'trigger-1',
+    ...overrides,
+  };
+}
+
+async function makeService(): Promise<StickerService> {
+  return createStickerService({
+    db,
+    botToken: 'bot-token',
+    fetch: stubFetch(handler),
+    apiBase: API,
+    reactionModels: { get: async () => null } as unknown as ReactionModelStore,
+    keys: { listEnabled: async () => [] } as unknown as KeyRepository,
+    providers: {} as Record<ProviderId, LlmProvider>,
+    now: () => new Date('2026-12-03T00:00:00.000Z'),
+    id: () => 'stk-' + String((seq += 1)),
+  });
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'dc-stickers-'));
+  const dbPath = join(dir, 'app.db');
+  await runMigrations(dbPath, MIGRATIONS_DIR);
+  db = createSqliteDatabase(dbPath);
+  seq = 0;
+  admin = true;
+  messageStatus = 200;
+  messagePayload = {
+    content: '',
+    attachments: [
+      {
+        url: 'https://cdn.discordapp.com/attachments/1/2/cat.png',
+        content_type: 'image/png',
+        filename: 'cat.png',
+      },
+    ],
+  };
+});
+
+afterEach(async () => {
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // SqlDatabase 没有 close()，Windows 上删不掉就留给系统临时目录
+  }
+});
+
+describe('§105 表情库：抓取与贴图', () => {
+  it('管理员回复一张图就能入库：名字按文件名兜底，字节与哈希都落库', async () => {
+    const stickers = await makeService();
+    const outcome = await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(outcome.ok).toBe(true);
+    expect(outcome.message).toContain('抓到 1 张：cat');
+
+    const list = await stickers.list(GUILD);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      name: 'cat',
+      sourceKind: 'attachment',
+      mediaType: 'image/png',
+      bytes: PNG.length,
+      createdBy: '阿天',
+      sentCount: 0,
+      createdAt: '2026-12-03T00:00:00.000Z',
+    });
+    expect(list[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const read = await stickers.read(GUILD, list[0].id);
+    expect(read).not.toBeNull();
+    expect(Array.from(read?.data ?? [])).toEqual(PNG);
+
+    // 同一张图再抓一次：按哈希去重，不算新抓取
+    const again = await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(again.ok).toBe(false);
+    expect(again.message).toContain('已经在库里');
+    expect(await stickers.list(GUILD)).toHaveLength(1);
+  });
+
+  it('贴图按名字取图并记账，清单描述只报名字与数量', async () => {
+    const stickers = await makeService();
+    await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(await stickers.describe(GUILD)).toBe('库里 1 张：cat');
+
+    const sent = await stickers.execute(GUILD, { action: 'send', query: ' cat ' }, source());
+    expect(sent.ok).toBe(true);
+    expect(sent.message).toBe('贴了「cat」。');
+    expect(sent.image?.mime).toBe('image/png');
+    expect(sent.image?.prompt).toBe('库表情：cat');
+    expect(Array.from(sent.image?.data ?? [])).toEqual(PNG);
+    expect((await stickers.list(GUILD))[0].sentCount).toBe(1);
+
+    const missing = await stickers.execute(GUILD, { action: 'send', query: 'nope' }, source());
+    expect(missing).toEqual({ ok: false, message: '库里没有叫「nope」的表情。' });
+  });
+
+  it('非管理员不能往库里加；消息没了与没有图各自说清楚', async () => {
+    const stickers = await makeService();
+    admin = false;
+    expect(await stickers.execute(GUILD, { action: 'grab' }, source())).toEqual({
+      ok: false,
+      message: '只有服务器管理员能往表情库里加东西。',
+    });
+    expect(await stickers.list(GUILD)).toHaveLength(0);
+
+    admin = true;
+    messageStatus = 404;
+    expect(await stickers.execute(GUILD, { action: 'grab' }, source())).toEqual({
+      ok: false,
+      message: '读不到那条消息，可能已经删了。',
+    });
+
+    messageStatus = 200;
+    messagePayload = { content: '只有文字' };
+    expect(await stickers.execute(GUILD, { action: 'grab' }, source())).toEqual({
+      ok: false,
+      message: '这条消息里没有能抓的图、贴图或表情链接。',
+    });
+  });
+
+  it('贴图（GIF）能抓，内网链接被 SSRF 白名单挡在下载之前', async () => {
+    const stickers = await makeService();
+    messagePayload = {
+      content: 'http://127.0.0.1/secret.png',
+      sticker_items: [{ id: '9001', name: 'dance', format_type: 4 }],
+    };
+    const outcome = await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(outcome.ok).toBe(true);
+    expect(outcome.message).toContain('dance');
+    // 内网链接既没进库，也被说成「下载不了」，并非静默丢弃
+    expect(outcome.message).toContain('下载不了或不是图片');
+    const list = await stickers.list(GUILD);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      name: 'dance',
+      sourceKind: 'sticker',
+      sourceUrl: 'https://media.discordapp.net/stickers/9001.gif',
+      mediaType: 'image/gif',
+    });
+
+    // 只有内网链接这一张时，整次抓取失败并给出原因
+    messagePayload = { content: 'http://127.0.0.1/secret.png' };
+    const onlyInternal = await stickers.execute(GUILD, { action: 'grab' }, source());
+    expect(onlyInternal.ok).toBe(false);
+    expect(onlyInternal.message).toContain('这次没有抓到新的图');
+  });
+});
+
+describe('§105 表情库：后台管理', () => {
+  it('改名去空白并按上限裁、空名字报错、删除幂等报错', async () => {
+    const stickers = await makeService();
+    await stickers.execute(GUILD, { action: 'grab' }, source());
+    const entry = (await stickers.list(GUILD))[0];
+
+    const renamed = await stickers.rename(GUILD, entry.id, {
+      name: '  咪咪  ',
+      description: '  会眨眼的猫  ',
+    });
+    expect(renamed.name).toBe('咪咪');
+    expect(renamed.description).toBe('会眨眼的猫');
+
+    await expect(stickers.rename(GUILD, entry.id, { name: '   ' })).rejects.toThrow('名字不能为空。');
+    await expect(stickers.rename(GUILD, 'missing', { name: 'x' })).rejects.toThrow('找不到这张表情。');
+
+    await stickers.remove(GUILD, entry.id);
+    expect(await stickers.list(GUILD)).toHaveLength(0);
+    await expect(stickers.remove(GUILD, entry.id)).rejects.toThrow('找不到这张表情。');
+  });
+});

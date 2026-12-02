@@ -11,6 +11,7 @@ import {
   deleteEmojiAlias,
   deleteReactionGuide,
   deleteReactionTemplate,
+  deleteSticker,
   describeBodyEmojiRejection,
   describeEmojis,
   describeError,
@@ -25,13 +26,16 @@ import {
   fetchReactionGuides,
   fetchReactionModel,
   fetchReactionTemplates,
+  fetchStickers,
   listTemplateVars,
   normalizeScopeId,
+  renameSticker,
   saveBodyEmojiGuide,
   saveEmojiAlias,
   saveReactionGuide,
   saveReactionModel,
   saveReactionTemplate,
+  stickerFileUrl,
   type BodyEmojiGuideItem,
   type EmojiAlias,
   type EmojiDescription,
@@ -41,6 +45,8 @@ import {
   type ReactionModelConfig,
   type ReactionTemplateItem,
   type Scope,
+  type StickerEntry,
+  type StickerSourceKind,
 } from '../api';
 import ScopeField from '../components/ScopeField';
 
@@ -83,6 +89,17 @@ function describeAliasError(error: unknown): string {
     if (error.status === 401) return describeError(error);
   }
   return '表情别名失败：' + describeError(error);
+}
+
+// 表情库路由只回错误码，翻成中文再显示；501 只让这个分区出提示，不把整页打成错误态。
+function describeStickerError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'STICKERS_UNAVAILABLE') return '服务端没有表情库能力（需要 Node 运行时）';
+    if (error.code === 'STICKER_NOT_FOUND') return '这条表情已经不在了，刷新一下';
+    // 401 的 message 本身就是中文（登录已失效），不再加前缀。
+    if (error.status === 401) return describeError(error);
+  }
+  return '表情库失败：' + describeError(error);
 }
 
 // 门牌 reaction-guide-1 / reaction-template-1：一层的 key 就是 scope + scopeId（global 的 scopeId 固定空串）。
@@ -137,6 +154,26 @@ function formatUpdatedAt(updatedAt: string): string {
   return value.toLocaleString('zh-CN', { hour12: false });
 }
 
+// 抓取来源只有四种，标签固定翻中文。
+const STICKER_SOURCE_LABELS: Record<StickerSourceKind, string> = {
+  attachment: '附件',
+  sticker: '贴图',
+  emoji: '表情',
+  link: '链接',
+};
+
+// 列表里只看量级，统一用 KB 保留一位小数。
+function formatStickerBytes(bytes: number): string {
+  if (bytes <= 0) return '大小未知';
+  return (bytes / 1024).toFixed(1) + ' KB';
+}
+
+// 每行一份草稿：改哪个字只动哪一行，不把整份列表拷进受控值。
+interface StickerDraft {
+  name: string;
+  description: string;
+}
+
 export default function ReactionPage() {
   const [enabled, setEnabled] = useState(REACTION_MODEL_DEFAULTS.enabled);
   const [provider, setProvider] = useState<ProviderId>(REACTION_MODEL_DEFAULTS.provider);
@@ -181,6 +218,11 @@ export default function ReactionPage() {
   const [templateBusy, setTemplateBusy] = useState<'' | 'save' | 'delete'>('');
   const [templateMessage, setTemplateMessage] = useState('');
   const [templateError, setTemplateError] = useState('');
+  const [stickerItems, setStickerItems] = useState<StickerEntry[]>([]);
+  const [stickerEdits, setStickerEdits] = useState<Record<string, StickerDraft>>({});
+  const [stickerBusy, setStickerBusy] = useState<{ id: string; action: 'save' | 'delete' } | null>(null);
+  const [stickerMessage, setStickerMessage] = useState('');
+  const [stickerError, setStickerError] = useState('');
 
   useEffect(() => {
     void load();
@@ -200,9 +242,17 @@ export default function ReactionPage() {
     if (target === '') {
       setAliasItems([]);
       setLiveEmojis([]);
+      setStickerItems([]);
+      setStickerEdits({});
+      setStickerError('');
+      setStickerMessage('');
       return;
     }
-    const timer = window.setTimeout(() => void loadAliases(target), ALIAS_LOAD_DELAY);
+    const timer = window.setTimeout(() => {
+      // 两块各自 try/catch：表情库 501 不影响别名与描述，反之亦然。
+      void loadAliases(target);
+      void loadStickers(target);
+    }, ALIAS_LOAD_DELAY);
     return () => window.clearTimeout(timer);
   }, [guildId]);
 
@@ -318,6 +368,84 @@ export default function ReactionPage() {
       setAliasError(describeAliasError(err));
     } finally {
       setAliasBusy('');
+    }
+  }
+
+  // 表情库跟别名同一个服务器 ID、同一套防抖，但这里单独 try/catch：501 只让这一块显示提示。
+  async function loadStickers(target: string): Promise<void> {
+    setStickerError('');
+    setStickerEdits({});
+    try {
+      setStickerItems(await fetchStickers(target));
+    } catch (err) {
+      setStickerItems([]);
+      setStickerError(describeStickerError(err));
+    }
+  }
+
+  // 没改过的行回落到服务端值；改过的行只更新自己那一份草稿。
+  function stickerDraft(item: StickerEntry): StickerDraft {
+    return stickerEdits[item.id] ?? { name: item.name, description: item.description };
+  }
+
+  function updateStickerDraft(item: StickerEntry, patch: Partial<StickerDraft>): void {
+    setStickerEdits((previous) => {
+      const current = previous[item.id] ?? { name: item.name, description: item.description };
+      return { ...previous, [item.id]: { ...current, ...patch } };
+    });
+  }
+
+  async function saveSticker(item: StickerEntry): Promise<void> {
+    if (stickerBusy !== null) return;
+    const target = item.guildId === '' ? guildId.trim() : item.guildId;
+    if (target === '') return;
+    const name = stickerDraft(item).name.trim();
+    setStickerMessage('');
+    setStickerError('');
+    // 后端名字必填，先在前端说清楚，别让它变成一次 400。
+    if (name === '') {
+      setStickerError('名字不能为空');
+      return;
+    }
+    setStickerBusy({ id: item.id, action: 'save' });
+    try {
+      const saved = await renameSticker(target, item.id, name, stickerDraft(item).description.trim());
+      setStickerItems((previous) => previous.map((entry) => (entry.id === saved.id ? saved : entry)));
+      setStickerEdits((previous) => {
+        const next = { ...previous };
+        delete next[item.id];
+        return next;
+      });
+      setStickerMessage('已保存：' + (saved.name === '' ? saved.id : saved.name));
+    } catch (err) {
+      setStickerError(describeStickerError(err));
+    } finally {
+      setStickerBusy(null);
+    }
+  }
+
+  async function removeSticker(item: StickerEntry): Promise<void> {
+    if (stickerBusy !== null) return;
+    const target = item.guildId === '' ? guildId.trim() : item.guildId;
+    if (target === '') return;
+    const label = item.name === '' ? '这条表情' : '「' + item.name + '」';
+    if (!window.confirm('确定删除' + label + '？删除后不能再恢复')) return;
+    setStickerMessage('');
+    setStickerError('');
+    setStickerBusy({ id: item.id, action: 'delete' });
+    try {
+      await deleteSticker(target, item.id);
+      setStickerItems((previous) => previous.filter((entry) => entry.id !== item.id));
+      setStickerEdits((previous) => {
+        const next = { ...previous };
+        delete next[item.id];
+        return next;
+      });
+      setStickerMessage('已删除' + label);
+    } catch (err) {
+      setStickerError(describeStickerError(err));
+    } finally {
+      setStickerBusy(null);
     }
   }
 
@@ -1033,6 +1161,87 @@ export default function ReactionPage() {
                 </button>
               </li>
             ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>表情库</h2>
+        <p className="hint">
+          机器人自己抓到的表情图（附件 / 贴图 / 表情 / 链接），按上面「认表情」里填的服务器 ID
+          列出；名字和备注逐条改完点「保存」，图片本身不在这里换。
+        </p>
+        {stickerMessage === '' ? null : <p className="ok">{stickerMessage}</p>}
+        {stickerError === '' ? null : <p className="error">{stickerError}</p>}
+        {stickerItems.length === 0 ? (
+          stickerError === '' ? (
+            <p className="hint">
+              {guildId.trim() === ''
+                ? '先在上面填服务器 ID，这里会列出这个服务器抓到的表情'
+                : '库里还没有表情。回复一条带图/贴图/表情的消息，@我说「抓表情」就行。'}
+            </p>
+          ) : null
+        ) : (
+          <ul className="emoji-list">
+            {stickerItems.map((item) => {
+              const draft = stickerDraft(item);
+              const pending = stickerBusy !== null && stickerBusy.id === item.id ? stickerBusy.action : '';
+              return (
+                <li key={item.id}>
+                  <div className="row">
+                    <img
+                      src={stickerFileUrl(item.guildId === '' ? guildId.trim() : item.guildId, item.id)}
+                      alt=""
+                      width={56}
+                      height={56}
+                    />
+                    <label className="field">
+                      <span>名字（最多 40 字）</span>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={draft.name}
+                        placeholder="未命名"
+                        onChange={(event) => updateStickerDraft(item, { name: event.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>备注（最多 100 字）</span>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={draft.description}
+                        placeholder="例如：震惊的猫"
+                        onChange={(event) => updateStickerDraft(item, { description: event.target.value })}
+                      />
+                    </label>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="primary small"
+                        disabled={stickerBusy !== null}
+                        onClick={() => void saveSticker(item)}
+                      >
+                        {pending === 'save' ? '保存中…' : '保存'}
+                      </button>
+                      <button
+                        type="button"
+                        className="danger small"
+                        disabled={stickerBusy !== null}
+                        onClick={() => void removeSticker(item)}
+                      >
+                        {pending === 'delete' ? '删除中…' : '删除'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="hint">
+                    {STICKER_SOURCE_LABELS[item.sourceKind]} · {formatStickerBytes(item.bytes)} · 抓于{' '}
+                    {formatUpdatedAt(item.createdAt)} · 被贴过 {String(item.sentCount)} 次 · 抓取人：
+                    {item.createdBy === '' ? '未知' : item.createdBy}
+                  </p>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

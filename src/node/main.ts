@@ -46,6 +46,8 @@ import { createNodeGateway, type NodeGateway } from './gateway';
 import { createMusicService, type MusicService } from './music/service';
 import { createAchievementService, type AchievementService } from './achievements/service';
 import { AchievementStore } from '../workers/db/achievement-store';
+import { createStickerService, type StickerService } from './stickers/service';
+import { StickerStore } from '../workers/db/sticker-store';
 import { createChannelClient } from '../workers/gateway/channel-rest';
 import { getGuildMember, grantGuildRole, listGuildRoles, removeGuildRole } from '../workers/discord/role-rest';
 import { publishClaimMessage } from '../workers/discord/claim-panel';
@@ -184,6 +186,7 @@ function createRequestHandlers(
   qqCredentials: QqCredentials | null,
   music: MusicService | null,
   achievements: AchievementService | null,
+  stickers: StickerService | null,
 ): RequestHandlers {
   const secretBox = createSecretBox(env.KEY_ENCRYPTION_SECRET);
   const data = createRepositories(db, secretBox);
@@ -209,6 +212,7 @@ function createRequestHandlers(
     log: sink,
     music: music ?? undefined,
     achievements: achievements ?? undefined,
+    stickers: stickers ?? undefined,
   });
 
   const interaction = createInteractionHandler({
@@ -316,6 +320,8 @@ function createRequestHandlers(
     music: music ?? undefined,
     // 成就 / 雪花：后台 CRUD 与聊天工具共用同一个 AchievementPort
     achievements: achievements ?? undefined,
+    // 表情库：后台列表/改名/删除与聊天工具共用同一个端口
+    stickers: stickers ?? undefined,
     // 领取消息发布：一条领取配置一条常驻消息；记住消息 id，下次发布就是编辑同一条
     publishClaimMessage:
       achievements === null
@@ -491,6 +497,18 @@ async function start(): Promise<void> {
   });
   console.log('[achievements] 成就系统已启用');
 
+  // 表情库：抓图与后台管理共用一个端口。认图命名复用「表情」页那一行模型配置，
+  // 没配模型时只是名字退化成来源名，抓取本身照常落库。
+  const stickerRepos = createRepositories(db, createSecretBox(env.KEY_ENCRYPTION_SECRET));
+  const stickers = createStickerService({
+    db,
+    botToken: env.DISCORD_BOT_TOKEN,
+    reactionModels: stickerRepos.reactionModels,
+    keys: stickerRepos.keys,
+    providers: providers(),
+  });
+  console.log('[stickers] 表情库已启用');
+
   // 语音房点歌：guild 与频道都配了才启用。music 先声明，gateway 的回调通过闭包拿实例。
   let music: MusicService | null = null;
   const voiceGuildId = env.DISCORD_VOICE_GUILD_ID;
@@ -507,6 +525,7 @@ async function start(): Promise<void> {
     // 普通消息也走同一个音乐端口；闭包在 createMusicService 完成后才被消息触发
     musicPort: () => music ?? undefined,
     achievementPort: () => achievements,
+    stickerPort: () => stickers,
     // 发言统计必须看到每条人类消息，与「这一轮是否回应」无关；失败只记日志，绝不吞消息
     onMessageObserved: (message) => {
       const guildId = message.guildId ?? '';
@@ -559,7 +578,7 @@ async function start(): Promise<void> {
   }
 
   // 聊天与后台都拿同一个 MusicPort：未启用时传 null，音乐工具不下发，/api/music 回 501。
-  const handlers = createRequestHandlers(db, env, tracker, qqCredentials, music, achievements);
+  const handlers = createRequestHandlers(db, env, tracker, qqCredentials, music, achievements, stickers);
   try {
     await handlers.loadTimeoutSettings();
   } catch (error) {

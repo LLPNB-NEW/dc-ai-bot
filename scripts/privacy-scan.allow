@@ -17,7 +17,8 @@ docs/hosting.md:HOME_PATH
 # 在代码与文档里作为占位域名使用，并非可解析的真实内网主机名。
 # 行号随这次编辑从 241 漂到 245；以后改这一页若再挪动，按新行号更新（别改成整页豁免）。
 docs/operations.md:245:INTERNAL_HOSTNAME
-src/workers/gateway/engine.ts:141:INTERNAL_HOSTNAME
+# 行号随 sticker-library-1 的改动从 141 漂到 144；以后改这个文件再挪动就按新行号更新。
+src/workers/gateway/engine.ts:144:INTERNAL_HOSTNAME
 test/admin.crud.test.ts:571:INTERNAL_HOSTNAME
 test/admin.crud.test.ts:578:INTERNAL_HOSTNAME
 

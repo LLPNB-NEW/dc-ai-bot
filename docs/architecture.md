@@ -6813,11 +6813,11 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ## 99. 门牌索引与发布清单（文档梳理，不换门牌，2026-12-02）
 
-这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，`GATEWAY_BUILD` 保持 `music-store-1`（指 §99 落地的那次提交；其后 §100 换成 `music-rooms-1`）。
+这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，落地时 `GATEWAY_BUILD` 保持 `music-store-1` 不动（随后依次换成 `music-rooms-1`、`music-clear-1` / `music-clear-2`、`role-claims-1` … `role-claims-5`、`sticker-library-1`，现版见 §105）。
 
 ### 99.1 门牌是什么，什么时候换
 
-- 门牌就是 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:152`），一个短字符串。它只干三件事：日志里认出跑的是哪份镜像（`build=`）、镜像 tag 与文档对得上、回滚时说清退回哪一代。
+- 门牌就是 `GATEWAY_BUILD`（`src/workers/gateway/engine.ts:155`），一个短字符串。它只干三件事：日志里认出跑的是哪份镜像（`build=`）、镜像 tag 与文档对得上、回滚时说清退回哪一代。
 - 换门牌：任何会改变线上行为的提交——代码、迁移、配置语义、提示词默认值。名字用「主题-序号」，序号从 1 起递增（`music-search-1` → 后面再有同类改动就是 `-2`）。
 - 不换门牌：纯文档、纯测试、注释与格式。`dbb0ec4`（重写 `plan.md`）与本节的提交都没换。理由是门牌是运行时事实：文档改了它，日志不会因此多出一个字，反而让「镜像 tag ↔ 代码」多出一步空跳。
 
@@ -6825,7 +6825,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 | 位置 | 改什么 | 漏了会怎样 |
 | --- | --- | --- |
-| `src/workers/gateway/engine.ts:152` | 常量换成新门牌 | 日志与镜像 tag 对不上，回滚找不到对应提交 |
+| `src/workers/gateway/engine.ts:155` | 常量换成新门牌 | 日志与镜像 tag 对不上，回滚找不到对应提交 |
 | `test/gateway.node.test.ts:229` | 断言串同步 | 这个文件不在默认 vitest 配置里（`test/*.node.test.ts` 被排除），只有 `--config vitest.node.config.ts` 会跑它 |
 | `docs/hosting.md:12` | 门牌常量值与常量所在行号 | 部署文档指错代码位置 |
 | `docs/hosting.md:14` | 旧的「现版」改称「上一版」，新门牌写新的一段（含迁移增删与总数） | 版本链断代，看不出这一版改了什么 |
@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 36 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 37 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6878,6 +6878,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §104 | `role-claims-3` | 2026-12-02 | 一条领取配置一条常驻消息 |
 | §104 | `role-claims-4` | 2026-12-02 | 领取按钮文案按条可改 |
 | §104 | `role-claims-5` | 2026-12-02 | 点击常驻消息不再改写它 |
+| §105 | `sticker-library-1` | 2026-12-03 | 表情库：抓图与贴图 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7197,3 +7198,64 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 退回 `role-claims-3`：两列按钮文案旧版不读，两个按钮回到「领取」「退还」。退回 `role-claims-2`：`role_claims` 上多出的五列旧版不读；`role_claim_panels` 已被删除，旧版后台的整服常驻消息卡片读到空，重新填频道与文案发布即可，已发出的单条消息仍在频道里。
 - 退回 `role-claims-4`：成员点一次领取就会把频道里那条公共消息替换成自己的结果，其他成员看到的是最后点击者的视图；能回退，但这个副作用会回来。
 - 退回 `role-claims-1`：后台每条配置的发布按钮按旧语义再发一条清单消息；单条消息不会被自动删。
+
+## 105. 表情库：抓图与贴图（sticker-library-1，2026-12-03）
+
+聊天里回复一张图、贴图、自定义表情或图片链接，对机器人说「抓表情」就把它收进这个服务器自己的表情库；之后说「贴 xxx」就把库里那张当附件发出来。这一节记这一版的边界、数据、契约与验证。
+
+### 105.1 需求与边界
+
+- 只做 Node 装配：抓取要调 Discord REST 读消息、再从 CDN 下载图片；后台列表与缩略图也只在 Node 宿主接。Workers 侧整组回 501 `STICKERS_UNAVAILABLE`，不静默降级。
+- 库按服务器隔离：`guild_id` 贯穿表、仓储与工具描述；一个服务器看不到另一个服务器的图。
+- 写入只给管理员：`ADMINISTRATOR`（`1n << 3n`）或 `MANAGE_GUILD`（`1n << 5n`），在 `src/node/stickers/service.ts` 里按「成员角色 + @everyone 角色（id 等于 guildId）」现算——聊天消息里拿不到 interaction 的 `member.permissions`。读取与贴图给所有人。
+- 抓的是「被回复的那条」：服务层取 `ctx.replyTo.messageId`，没有回复时退化成触发消息 `ctx.userDiscordId`；`sticker_items` 只有按消息 id 单独查一次才拿得到，所以服务层必定再走一次 `GET /channels/{guildId}/messages/{messageId}`。
+- 存储用库里 base64 `TEXT`，不用 `BLOB`，也不用文件系统：两个运行时共用同一张表；D1 单行 1MB 上限决定了单张原图 ≤ 512KB。
+- 不新增依赖：命名复用表情认图那条链路（`ReactionModelStore.get()` + `keys.listEnabled` + `providers[cfg.provider].chat`），一批最多 6 张；模型没配或失败就按来源名字兜底。
+
+### 105.2 数据与迁移 0056
+
+- `migrations/0056_sticker_library.sql` 建 `sticker_library`：`id` 主键、`guild_id`、`name`、`description`（默认空串）、`source_kind`（CHECK IN `attachment` / `sticker` / `emoji` / `link`）、`source_url`、`media_type`、`bytes`、`sha256`、`data`（base64 TEXT）、`created_by`、`created_at`、`sent_count`（默认 0）。
+- `UNIQUE INDEX sticker_library_digest_idx (guild_id, sha256)`：同一张图在同一服务器只入库一次；`INDEX sticker_library_guild_idx (guild_id, created_at)` 给列表与计数用。
+- 迁移总数 56：首启 `applied=56 skipped=0`，从 55 升上来 `applied=1 skipped=55`。
+
+### 105.3 契约（`src/core/stickers/types.ts`）
+
+- 常量：`STICKER_NAME_MAX = 40`、`STICKER_DESCRIPTION_MAX = 100`、`STICKER_MAX_BYTES = 512 * 1024`、`STICKER_LIBRARY_MAX = 300`、`STICKER_NAMING_BATCH = 6`；`STICKER_MEDIA_TYPES` 收 png / jpeg / webp / gif / apng。
+- `StickerEntry { id, guildId, name, description, sourceKind, sourceUrl, mediaType, bytes, sha256, createdBy, createdAt, sentCount }`；`StickerInput { name, description }`；`StickerCandidate`；`StickerActionKind = grab | send | list`；`StickerAction { action, query? }`；`StickerImage { data, mime, prompt }`；`StickerOutcome { ok, message, image? }`；`StickerSource { userId, userName, channelId, replyMessageId, messageId }`。
+- 端口：`StickerPort { available(guildId), describe(guildId), execute(guildId, action, source) }`；`StickerAdminPort { list, rename, remove, read }`。
+- 工具名 `stickers`，参数只有 `action`（enum grab / send / list，必填）与 `query`；描述是 `机器人自己的表情库。` + 空行 + `当前状态：` + `describe(...)`。只在上下文工具模式（`mode=context`）且 `available(guildId)` 为真时下发，普通模式一个字节不变。
+
+### 105.4 实现
+
+- `src/core/stickers/sticker.ts`：候选顺序附件 → 贴图 → 表情 → 链接；贴图 `format_type = 3` 是 Lottie，跳过；同一个表情 id 只留一次；链接尾部的中英文标点先剥掉再判扩展名；`fallbackStickerName` 按来源给「抓到的图 / 贴图 / 表情 / 链接图片」；`isAllowedStickerUrl` 只放行 `http(s)`，挡 `localhost`、`.local` / `.internal` / `.lan`、`::1`、`fe80:`、`fc` / `fd` 前缀与私有 IPv4（0 / 10 / 127 / 169.254 / 172.16-31 / 192.168 / 100.64-127 / 198.18-19）。
+- `src/workers/db/sticker-store.ts`：`list`（不含 `data` 列）、`count`、`findByDigest`、`findByName`、`search`（精确 → LIKE → id 前缀）、`findData`、`insert`、`rename`、`remove`、`bumpSent`；`STICKER_COLUMNS` 常量给列表与单条共用，`toEntry` 只做 snake_case 映射。
+- `src/node/stickers/service.ts`：`isGuildManager` 并行读成员与服务器角色；`grab` 读消息 → 收候选 → 逐个下载（`content-length` 预检 + 流式累计到 512KB + `content-type` 校验，非图片按扩展名兜底）→ 顺序命名（一批 ≤ 6）→ 按 sha256 去重入库；`send` 按名字找图 → `bumpSent` → 回 `image { data, mime, prompt: 库表情：+名字 }`；`describe` 只报「库里 N 张：a、b」（最多 40 个名字）。
+- 日志前缀 `[stickers]`：`已入库 guild=… count=… names=…`、`已贴出 guild=… name=…`、`不支持的地址：…`。
+
+### 105.5 规则
+
+- 抓取过程里单张失败不整次失败：逐条记账后汇总成一句「这次没有抓到新的图：…」；库满（300 张）时整次拒绝并提示先删几张。
+- 下载只放行公网 `http(s)`；内网与本机地址一律按「下载不了或不是图片」跳过，绝不发起请求（抓图入口是用户贴的任意链接，这是 SSRF 的唯一防线）。
+- 重名补 ` 2`；空名字从来源名兜底；名字与备注分别裁到 40 / 100。
+- 贴图会 `sent_count + 1`；后台改名不影响已经发出去的消息。
+- 表情库工具是写操作入口，但权限判定在服务层再做一次——模型没有绕过管理员检查的路径。
+
+### 105.6 后台与路由（`src/workers/http/sticker-routes.ts`）
+
+- `GET /api/stickers?guildId=` → `{ok, stickers}`。
+- `GET /api/stickers/:id/file?guildId=` → 原图字节，`Content-Type` 取 `mediaType`、`Cache-Control: private, max-age=300`；找不到 404 `{error: STICKER_NOT_FOUND}`。
+- `PATCH /api/stickers/:id`，body `{guildId, name, description}` → `{ok, sticker}`；名字空或找不到回 400 `BAD_REQUEST`，其余 500 `STICKERS_FAILED`（`message` 带原始原因）。
+- `DELETE /api/stickers/:id?guildId=` → `{ok: true}`。
+- 宿主没注入 `stickers` 时整组 501 `{error: STICKERS_UNAVAILABLE}`。
+- 后台「表情」页新增「表情库」分区：缩略图走 `/file`、名字与备注行内编辑、保存与删除前确认、显示 KB / 抓取时间 / 被贴次数；501 翻成「服务端没有表情库能力（需要 Node 运行时）」，只写在分区内，不影响页面其它部分。
+
+### 105.7 验证
+
+- 定向：`test/stickers.core.test.ts` 6 passed（候选顺序与去重、Lottie 跳过、媒体类型与扩展名、兜底名字、裁长、SSRF 白名单 12 条）；`test/node.stickers.test.ts` 5 passed（管理员抓取入库与哈希、重复抓取去重、send 记账与未知名字、非管理员 / 404 / 无图三条文案、GIF 贴图与内网链接被挡、后台改名与删除）；`test/chat.context-tool.test.ts` 32 passed（+2：不给第四个参数就不出现 `stickers`、参数与 enum、非法 action 返 null）；`test/chat.service.test.ts` 174 passed（+3：send 的图进 `TurnResult.image` 且空正文补交付一次、grab 的来源取被回复消息、`available=false` 时不下发工具）；`test/admin.crud.test.ts` 39 passed；`test/node.migrate.test.ts` 26 passed（56 个迁移）。
+- 全量：主配置 113 files / 2052 passed；Node 配置 19 files / 219 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-DGgjHSRP.js` 578.13 kB（gzip 156.94）与 `index-DGvGmigt.css` 31.83 kB；`npm run privacy:scan` 扫描 376 个文件 0 命中（暂存后计数；`scripts/privacy-scan.allow` 里 `src/workers/gateway/engine.ts` 的行号随本版从 141 漂到 144，已按新行号更新）。
+- 真实 Discord 的「回复一张图说抓表情 → 说贴猫 → 后台改名再贴 → 删图后再贴」仍需部署后走一遍；自动化只覆盖服务语义与请求形状。
+
+### 105.8 回滚
+
+- 退回 `role-claims-5`：本次只新增 `0056` 一张表，旧代码一次都不读，留着无害；旧版不认 `stickers` 工具，模型若调用只会被当未知工具忽略；后台「表情库」整块回 501，页面其余部分照常。
+- 前端单独回滚只会让后台分区消失，服务端与库不受影响。

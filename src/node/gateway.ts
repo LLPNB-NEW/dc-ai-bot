@@ -21,6 +21,7 @@ import {
 import type { SqlDatabase } from '../core/db/sql';
 import type { MusicPort } from '../core/music/port';
 import type { AchievementPort } from '../core/achievements/types';
+import type { StickerPort } from '../core/stickers/types';
 import type { IncomingMessage } from '../workers/gateway/message';
 import { createTaskTracker, type TaskTracker } from './wait-until';
 
@@ -41,6 +42,8 @@ export interface NodeGatewayOptions {
   musicPort?: () => MusicPort | undefined;
   /** 成就端口懒取：普通消息统计与聊天工具共用同一个服务 */
   achievementPort?: () => AchievementPort | undefined;
+  /** 表情库端口懒取：聊天里的 stickers 工具与后台共用同一个服务 */
+  stickerPort?: () => StickerPort | undefined;
   /** 普通消息观察：网关只负责触发，统计失败不影响这条消息的回复 */
   onMessageObserved?: (message: IncomingMessage) => Promise<void> | void;
 }
@@ -107,6 +110,7 @@ class NodeGatewayHost implements NodeGateway {
       onVoiceEvent: options.onVoiceEvent,
       musicPort: options.musicPort,
       achievementPort: options.achievementPort,
+      stickerPort: options.stickerPort,
       onMessageObserved: options.onMessageObserved,
     };
     this.#engine = createGatewayEngine(host);
