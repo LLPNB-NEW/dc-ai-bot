@@ -143,6 +143,6 @@ export interface StickerAdminPort {
   read(guildId: string, id: string): Promise<{ entry: StickerEntry; data: Uint8Array } | null>;
   /** 粘贴一批图片链接直接入库；按 STICKER_IMPORT_MAX 截断，命名同抓取（识图，失败回落文件名） */
   importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
-  /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，名字直接用表情名、不花识图 */
+  /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，命名同抓取（识图，失败回落表情名） */
   importEmojis(guildId: string, limit: number, createdBy: string): Promise<StickerImportResult>;
 }

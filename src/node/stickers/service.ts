@@ -440,7 +440,8 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
   }
 
   /**
-   * 本服自定义表情一键入库：表情名就是名字，不再花识图的钱——几百张一次认图又贵又慢。
+   * 本服自定义表情一键入库：名字同样交给识图模型（sticker-library-4 起），
+   * 模型没配或认不出来时回落表情名，几百张的代价是慢，不是失败。
    * 表情清单只能读 bot 已在的服务器，不在的服还得把 bot 拉进去，或继续粘链接。
    */
   async function importEmojis(
@@ -468,7 +469,7 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       });
       if (sources.length >= wanted) break;
     }
-    return importCandidates(guildId, sources, createdBy, false);
+    return importCandidates(guildId, sources, createdBy, true);
   }
 
   /** 下载 → 判重 → （可选）识图命名 → 入库：链接导入与表情导入共用这一条路径 */

@@ -1346,7 +1346,7 @@ export default function ReactionPage() {
         <div className="card">
           <h3>导入本服表情</h3>
           <p className="hint">
-            把机器人已在的服务器里的自定义表情一次搬进表情库：只能读 bot 已经在的服务器，名字直接用表情名，不再花识图。
+            把机器人已在的服务器里的自定义表情一次搬进表情库：只能读 bot 已经在的服务器，名字交给识图模型起（没配模型或认不出来就用表情名），张数越多越慢。
           </p>
           <label className="field">
             <span>导入数量上限</span>

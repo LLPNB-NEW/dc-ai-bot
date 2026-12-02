@@ -89,7 +89,15 @@ function source(overrides: Partial<{ replyMessageId: string; messageId: string; 
   };
 }
 
-async function makeService(): Promise<StickerService> {
+interface ServiceOptions {
+  /** 配了就走识图命名；不配时 nameWithVision 直接返回空表，名字回落表情名 */
+  reactionModel?: { provider: ProviderId; model: string };
+  /** 识图模型这一批的输出原文 */
+  reply?: string;
+}
+
+async function makeService(options: ServiceOptions = {}): Promise<StickerService> {
+  const reactionModel = options.reactionModel;
   return createStickerService({
     db,
     botToken: 'bot-token',
@@ -98,11 +106,29 @@ async function makeService(): Promise<StickerService> {
     reactionModels: {
       get: async () => {
         modelLookups += 1;
-        return null;
+        if (reactionModel === undefined) return null;
+        return { enabled: true, provider: reactionModel.provider, model: reactionModel.model };
       },
     } as unknown as ReactionModelStore,
-    keys: { listEnabled: async () => [] } as unknown as KeyRepository,
-    providers: {} as Record<ProviderId, LlmProvider>,
+    keys: {
+      listEnabled: async () => {
+        if (reactionModel === undefined) return [];
+        return [
+          {
+            id: 'key-1',
+            provider: reactionModel.provider,
+            label: '测试',
+            apiKey: 'test-key',
+            models: [reactionModel.model],
+          },
+        ];
+      },
+    } as unknown as KeyRepository,
+    providers: {
+      test: {
+        chat: async () => ({ text: options.reply ?? '' }),
+      },
+    } as unknown as Record<ProviderId, LlmProvider>,
     now: () => new Date('2026-12-03T00:00:00.000Z'),
     id: () => 'stk-' + String((seq += 1)),
   });
@@ -295,7 +321,7 @@ describe('§105 表情库：批量导入', () => {
 });
 
 describe('§108 表情库：导入本服自定义表情', () => {
-  it('名字直接取表情名，不再花识图；gif 表情按动图存', async () => {
+  it('没配表情模型时名字回落表情名；gif 表情按动图存', async () => {
     const stickers = await makeService();
     emojis = [
       { id: '123456789012345678', name: 'blobcat', animated: false },
@@ -304,8 +330,8 @@ describe('§108 表情库：导入本服自定义表情', () => {
     const result = await stickers.importEmojis(GUILD, 200, '表情导入');
     expect(result.imported.map((item) => item.name)).toEqual(['blobcat', 'wave']);
     expect(result).toMatchObject({ full: false, remaining: 0, total: 2 });
-    // 链接导入会问一次识图模型；表情导入不该问
-    expect(modelLookups).toBe(0);
+    // 表情导入也走识图（sticker-library-4）：模型没配时照样问一次，问完拿不到名字才回落
+    expect(modelLookups).toBeGreaterThan(0);
 
     const list = await stickers.list(GUILD);
     const blobcat = list.find((entry) => entry.name === 'blobcat');
@@ -320,6 +346,21 @@ describe('§108 表情库：导入本服自定义表情', () => {
       sourceUrl: 'https://cdn.discordapp.com/emojis/223456789012345678.gif',
       mediaType: 'image/gif',
     });
+  });
+
+  it('配了表情模型就用识图起的名字', async () => {
+    const stickers = await makeService({
+      reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
+      reply: '0 = 眯眼猫\n1 = 挥手',
+    });
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: true },
+    ];
+    const result = await stickers.importEmojis(GUILD, 200, '表情导入');
+    expect(result.imported.map((item) => item.name)).toEqual(['眯眼猫', '挥手']);
+    expect(modelLookups).toBe(1);
+    expect((await stickers.list(GUILD)).map((entry) => entry.sourceKind)).toEqual(['emoji', 'emoji']);
   });
 
   it('数量按请求截断、同一个表情只算一次，超过上限按默认值收', async () => {
