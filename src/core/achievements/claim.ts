@@ -20,6 +20,7 @@ export const CLAIM_DURATION_MAX_DAYS = 3650;
 export const CLAIM_PANEL_TITLE_MAX = 100;
 export const CLAIM_PANEL_DESCRIPTION_MAX = 2000;
 export const CLAIM_PANEL_FOOTER_MAX = 200;
+export const CLAIM_PANEL_BUTTON_MAX = 80;
 
 const CONDITION_SET = new Set<string>(ROLE_CLAIM_CONDITION_TYPES);
 
@@ -57,6 +58,8 @@ export function normalizeRoleClaimInput(input: RoleClaimInput): RoleClaimInput {
     panelTitle: String(input.panelTitle ?? '').trim().slice(0, CLAIM_PANEL_TITLE_MAX),
     panelDescription: String(input.panelDescription ?? '').trim().slice(0, CLAIM_PANEL_DESCRIPTION_MAX),
     panelFooter: String(input.panelFooter ?? '').trim().slice(0, CLAIM_PANEL_FOOTER_MAX),
+    panelClaimLabel: String(input.panelClaimLabel ?? '').trim().slice(0, CLAIM_PANEL_BUTTON_MAX),
+    panelDropLabel: String(input.panelDropLabel ?? '').trim().slice(0, CLAIM_PANEL_BUTTON_MAX),
   };
 }
 

@@ -310,14 +310,14 @@ export function buildClaimView(claims: readonly RoleClaim[], userId: string, sel
     buttons.push({
       type: 2,
       style: 1,
-      label: '领取',
+      label: clip(selected.panelClaimLabel, 80) || '领取',
       custom_id: claimActionId(PANEL_ACTION_CLAIM_PICK, selected.id),
       emoji: { name: '🎫' },
     });
     buttons.push({
       type: 2,
       style: 4,
-      label: '退还',
+      label: clip(selected.panelDropLabel, 80) || '退还',
       custom_id: claimActionId(PANEL_ACTION_CLAIM_DROP, selected.id),
       emoji: { name: '↩️' },
     });

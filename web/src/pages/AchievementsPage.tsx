@@ -172,6 +172,8 @@ interface RoleClaimDraft {
   panelTitle: string;
   panelDescription: string;
   panelFooter: string;
+  panelClaimLabel: string;
+  panelDropLabel: string;
   conditionType: RoleClaimConditionType;
   conditionKey: string;
   conditionValue: string;
@@ -1069,6 +1071,8 @@ export default function AchievementsPage() {
       panelTitle: '',
       panelDescription: '',
       panelFooter: '',
+      panelClaimLabel: '',
+      panelDropLabel: '',
       conditionType: 'none',
       conditionKey: '',
       conditionValue: '0',
@@ -1091,6 +1095,8 @@ export default function AchievementsPage() {
       panelTitle: claim.panelTitle,
       panelDescription: claim.panelDescription,
       panelFooter: claim.panelFooter,
+      panelClaimLabel: claim.panelClaimLabel,
+      panelDropLabel: claim.panelDropLabel,
       conditionType: claim.conditionType,
       conditionKey: claim.conditionKey,
       conditionValue: String(claim.conditionValue),
@@ -1131,6 +1137,8 @@ export default function AchievementsPage() {
           panelTitle: draft.panelTitle.trim(),
           panelDescription: draft.panelDescription.trim(),
           panelFooter: draft.panelFooter.trim(),
+          panelClaimLabel: draft.panelClaimLabel.trim(),
+          panelDropLabel: draft.panelDropLabel.trim(),
           conditionType: draft.conditionType,
           conditionKey: draft.conditionType === 'has_role' ? conditionKey : '',
           conditionValue:
@@ -2436,6 +2444,26 @@ export default function AchievementsPage() {
                         maxLength={200}
                         placeholder="例如 达标后自己来领"
                         onChange={(event) => updateClaimDraft({ panelFooter: event.target.value })}
+                      />
+                    </label>
+                    <label className="field narrow">
+                      <span>领取按钮（留空 = 领取）</span>
+                      <input
+                        value={claimDraft.panelClaimLabel}
+                        disabled={locked}
+                        maxLength={80}
+                        placeholder="领取"
+                        onChange={(event) => updateClaimDraft({ panelClaimLabel: event.target.value })}
+                      />
+                    </label>
+                    <label className="field narrow">
+                      <span>退还按钮（留空 = 退还）</span>
+                      <input
+                        value={claimDraft.panelDropLabel}
+                        disabled={locked}
+                        maxLength={80}
+                        placeholder="退还"
+                        onChange={(event) => updateClaimDraft({ panelDropLabel: event.target.value })}
                       />
                     </label>
                   </div>

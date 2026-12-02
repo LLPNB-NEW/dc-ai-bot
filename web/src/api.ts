@@ -5074,6 +5074,9 @@ export interface RoleClaim {
   panelTitle: string;
   panelDescription: string;
   panelFooter: string;
+  /** 两个按钮的文案；空串表示用「领取」「退还」。 */
+  panelClaimLabel: string;
+  panelDropLabel: string;
   conditionType: RoleClaimConditionType;
   conditionKey: string;
   conditionValue: number;
@@ -5481,6 +5484,8 @@ function toRoleClaim(raw: unknown): RoleClaim | null {
     panelTitle: toNonEmptyString(source.panelTitle) ?? '',
     panelDescription: toNonEmptyString(source.panelDescription) ?? '',
     panelFooter: toNonEmptyString(source.panelFooter) ?? '',
+    panelClaimLabel: toNonEmptyString(source.panelClaimLabel) ?? '',
+    panelDropLabel: toNonEmptyString(source.panelDropLabel) ?? '',
     conditionType,
     conditionKey: conditionType === 'has_role' ? (toNonEmptyString(source.conditionKey) ?? '') : '',
     conditionValue: clampClaimInt(source.conditionValue, 0, 0, ROLE_CLAIM_VALUE_MAX),

@@ -156,6 +156,8 @@ function claimOf(body: Record<string, unknown>): RoleClaimInput {
     panelTitle: readText(body, 'panelTitle'),
     panelDescription: readText(body, 'panelDescription'),
     panelFooter: readText(body, 'panelFooter'),
+    panelClaimLabel: readText(body, 'panelClaimLabel'),
+    panelDropLabel: readText(body, 'panelDropLabel'),
   };
 }
 

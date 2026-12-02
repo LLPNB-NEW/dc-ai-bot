@@ -165,6 +165,8 @@ const CLAIM: RoleClaim = {
   panelTitle: '',
   panelDescription: '',
   panelFooter: '',
+  panelClaimLabel: '',
+  panelDropLabel: '',
 };
 
 describe('领取身份组视图', () => {
@@ -265,6 +267,22 @@ describe('领取身份组视图', () => {
       'xiaoxue:claim-pick:claim-1',
       'xiaoxue:claim-drop:claim-1',
     ]);
+    const buttonLabels = (payload.components[0]?.components ?? []).map((item) =>
+      'label' in item ? item.label : '',
+    );
+    expect(buttonLabels).toEqual(['领取', '退还']);
+
+    const renamed = { ...CLAIM, panelClaimLabel: '来领', panelDropLabel: '不要了' };
+    const renamedButtons = (claimMessage(renamed).components[0]?.components ?? []).map((item) =>
+      'label' in item ? item.label : '',
+    );
+    expect(renamedButtons).toEqual(['来领', '不要了']);
+    const detail = buildClaimView([renamed], 'user-1', 'claim-1');
+    const detailLabels = (detail.components ?? []).flatMap((row) =>
+      row.components.map((item) => ('label' in item ? item.label : '')),
+    );
+    expect(detailLabels).toContain('来领');
+    expect(detailLabels).toContain('不要了');
 
     const fallback = claimMessage({ ...CLAIM, label: '' });
     expect(fallback.embeds[0]?.title).toBe('领取身份组');

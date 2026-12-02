@@ -110,8 +110,8 @@ export function claimMessage(claim: RoleClaim, copy?: ClaimPanelCopy): ClaimPane
   const row: PanelActionRow = {
     type: 1,
     components: [
-      { type: 2, style: 3, label: '领取', custom_id: CLAIM_PREFIX + ':claim-pick:' + claim.id, emoji: { name: '🎫' } },
-      { type: 2, style: 2, label: '退还', custom_id: CLAIM_PREFIX + ':claim-drop:' + claim.id, emoji: { name: '↩️' } },
+      { type: 2, style: 3, label: clip(claim.panelClaimLabel, 80) || '领取', custom_id: CLAIM_PREFIX + ':claim-pick:' + claim.id, emoji: { name: '🎫' } },
+      { type: 2, style: 2, label: clip(claim.panelDropLabel, 80) || '退还', custom_id: CLAIM_PREFIX + ':claim-drop:' + claim.id, emoji: { name: '↩️' } },
     ],
   };
   return { embeds: [embed], components: [row] };

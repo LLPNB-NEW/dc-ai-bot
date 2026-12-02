@@ -240,6 +240,9 @@ export interface RoleClaim {
   panelTitle: string;
   panelDescription: string;
   panelFooter: string;
+  /** 按钮文案；空串 = 用「领取」「退还」。 */
+  panelClaimLabel: string;
+  panelDropLabel: string;
 }
 
 export interface RoleClaimInput {
@@ -258,6 +261,9 @@ export interface RoleClaimInput {
   panelTitle: string;
   panelDescription: string;
   panelFooter: string;
+  /** 按钮文案；空串 = 用「领取」「退还」。 */
+  panelClaimLabel: string;
+  panelDropLabel: string;
 }
 
 export interface AchievementUnlock {

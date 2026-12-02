@@ -6736,7 +6736,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 - 用户：`GET /api/achievements/users?guildId=&query=`、`GET /api/achievements/users/:userId`、`POST .../adjust {delta,reason}`、`POST .../grant {achievementId}`、`POST .../roles {roleId,durationDays}`、`DELETE .../roles/:roleId`。
 - 身份组：`GET /api/discord/roles?guildId=` 返回服务器角色与 `assignable`；`POST /api/achievements/roles/:grantId/retry` 补发。
 - 自定义进度：`POST /api/achievements/progress {guildId,userId,key,delta,eventId}`，同一 `eventId` 只记一次。
-- 领取身份组（`role-claims-1` / `role-claims-2` / `role-claims-3`）：`GET/POST /api/achievements/claims`、`PUT/DELETE /claims/:id`、`GET /claims/:id/records`、`POST /claims/:id/revoke {guildId,userId}`、`POST /claims/:id/publish {guildId}` → `{ok,messageId,edited}`。`publish` 依赖 `AdminAppDeps.publishClaimMessage(guildId, claimId)`：Node 端由 `src/node/main.ts` 取这条配置、用 bot token 直发或编辑它自己的常驻消息，再把消息 id 写回这条配置；没注入（Workers）回 501 `{error:'CLAIM_PANEL_UNAVAILABLE'}`。`revoke` 复用 `dropClaim`（还有人持有同一身份组时只标 `revoked`、不摘角色）。详见 §102、§103 与 §104。
+- 领取身份组（`role-claims-1` / `role-claims-2` / `role-claims-3` / `role-claims-4`）：`GET/POST /api/achievements/claims`、`PUT/DELETE /claims/:id`、`GET /claims/:id/records`、`POST /claims/:id/revoke {guildId,userId}`、`POST /claims/:id/publish {guildId}` → `{ok,messageId,edited}`。`publish` 依赖 `AdminAppDeps.publishClaimMessage(guildId, claimId)`：Node 端由 `src/node/main.ts` 取这条配置、用 bot token 直发或编辑它自己的常驻消息，再把消息 id 写回这条配置；没注入（Workers）回 501 `{error:'CLAIM_PANEL_UNAVAILABLE'}`。`revoke` 复用 `dropClaim`（还有人持有同一身份组时只标 `revoked`、不摘角色）。详见 §102、§103 与 §104。
 - `web/src/pages/AchievementsPage.tsx`：新增「成就」标签页，顶部填服务器 ID（存 `localStorage` 的 `achievements.guildId`），六个分页：设置、成就、领取、抽奖、商店、用户。设置页的「成就面板」区可改总开关、标题、简介、页脚，以及六个按钮的显示、文字和顺序，保存仍走同一个 `PUT /api/achievements/config`。成就编辑表单新增「解锁条件说明（解锁后显示）」，最多 300 字；原「描述」改为后台备注，列表会同时显示两段文字。角色输入从 `GET /api/discord/roles` 下拉，拿不到时可以手填；写操作统一 busy/错误/提示，删除前确认。用户列表显示余额、连签、签到数、发言数、抽奖次数，点开看解锁、发放记录与账本。
 - Workers 没有 `achievements` 端口：后台页仍会渲染，接口回 501，聊天不下发 `achievements` 工具。
 
@@ -6876,6 +6876,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §102 | `role-claims-1` | 2026-12-02 | 领取身份组 |
 | §103 | `role-claims-2` | 2026-12-02 | 常驻领取消息可编辑 |
 | §104 | `role-claims-3` | 2026-12-02 | 一条领取配置一条常驻消息 |
+| §104 | `role-claims-4` | 2026-12-02 | 领取按钮文案按条可改 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7131,7 +7132,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 退回 `role-claims-1`：`role_claim_panels` 表留着无害，旧版不读它；后台每条配置的发布按钮会按旧语义再发一条新消息，已发布的常驻消息仍在频道里。没有新环境变量，数据库不用动。
 - 只想换频道或删消息：后台把频道 ID 改掉保存再发布（会发到新频道），旧消息手动删；只删消息不发布的话，下一次发布会因 PATCH 404 自动重发。
 
-## 104. 一条领取配置一条常驻消息（role-claims-3，2026-12-02）
+## 104. 一条领取配置一条常驻消息（role-claims-3 / role-claims-4，2026-12-02）
 
 ### 104.1 需求与边界
 
@@ -7140,6 +7141,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 按钮沿用 `role-claims-1` 的 `xiaoxue:claim-pick:<claimId>` / `xiaoxue:claim-drop:<claimId>`：单条消息只放这两个按钮，点击仍走 handler 里的领取/退还分支，别人点也一样按点击者本人判定。
 - `/xiaoxue` 面板的「领取」分区不变：仍是一张清单 + 下拉，选完在 ephemeral 里显示这一条的详情与按钮。
 - 旧的整服清单消息不再由代码维护：升级后管理员自己在频道里删掉那条旧消息即可，代码既不编辑也不删除它。
+- `role-claims-4` 补上同一形状下漏掉的一处：两个按钮的文案（默认「领取」「退还」）也按条可改，常驻消息与 `/xiaoxue` 详情卡两处共用这条配置上的文案。
 
 ### 104.2 数据与迁移（`0054_role_claim_messages.sql`）
 
@@ -7147,22 +7149,23 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 迁移时把 `role_claim_panels` 里的频道与文案按 `guild_id` 铺给该服所有领取配置（`IFNULL(子查询, '')`），**只搬文案与频道，不搬 `message_id`**：整服消息讲的是清单，不能当成某一条配置的常驻消息；升级后每条配置都显示「未发布」，各点一次发布即可。
 - 最后 `DROP TABLE IF EXISTS role_claim_panels`。Node 迁移器用 `DatabaseSync.exec` 整段执行，多语句与 `ALTER`/`DROP` 都支持；Workers 侧 `runMigrations` 同样按文件整段跑。
 - 迁移总数 54。回滚到 `role-claims-2` 时旧版读不到 `role_claim_panels`（已删），后台的整服常驻消息卡片会显示空；`role_claims` 上多出来的五列旧版不读，无害。
+- `role-claims-4` 追加 `0055_role_claim_buttons.sql`：`ALTER TABLE role_claims` 再加两列 `panel_claim_label`、`panel_drop_label`（`TEXT NOT NULL DEFAULT ''`），空串表示用内置默认。迁移总数 55。没有回填：旧配置的两个按钮就是「领取」「退还」。
 
 ### 104.3 契约
 
-- `RoleClaim` 加 `panelChannelId / panelMessageId / panelTitle / panelDescription / panelFooter`（`panelMessageId` 只读）；`RoleClaimInput` 加前四个可写字段。
+- `RoleClaim` 加 `panelChannelId / panelMessageId / panelTitle / panelDescription / panelFooter / panelClaimLabel / panelDropLabel`（`panelMessageId` 只读）；`RoleClaimInput` 加除消息 id 外的可写字段。
 - `RoleClaimPanel` / `RoleClaimPanelInput` 与 `getClaimPanel` / `saveClaimPanel` 删除；`AchievementPort` 新增 `recordClaimMessage(guildId, claimId, messageId)`。
 - 路由：删除 `GET/PUT /api/achievements/claims/panel` 与 `POST /api/achievements/claims/publish`；新增 `POST /api/achievements/claims/:id/publish`，body `{guildId}` → `{ok,messageId,edited}`；没注入发布回调时回 501 `{error:'CLAIM_PANEL_UNAVAILABLE'}`。
 - `AdminAppDeps.publishClaimMessage?: (guildId, claimId) => Promise<{messageId, edited}>`。
-- 文案上限：标题 100、正文 2000、页脚 200、频道 id 32；保存时裁长。`panelChannelId` 非空必须是雪花 id，否则抛「频道 ID 看起来不对。」。
+- 文案上限：标题 100、正文 2000、页脚 200、按钮文案 80（Discord 按钮 label 上限）、频道 id 32；保存时裁长。`panelChannelId` 非空必须是雪花 id，否则抛「频道 ID 看起来不对。」。
 
 ### 104.4 实现
 
-- `src/core/achievements/claim.ts`：`normalizeRoleClaimInput` 内联四个 panel 字段的裁长，删除 `normalizeClaimPanelInput`。
-- `src/workers/db/achievement-store.ts`：`RoleClaimRow` 加五个 snake_case 列；`insertClaim` 写全部 panel 列，`updateClaim` 只写频道与文案、不写 `panel_message_id`；新增 `updateClaimMessage(guildId, id, messageId)`；删除 `readClaimPanel` / `upsertClaimPanel`。
+- `src/core/achievements/claim.ts`：`normalizeRoleClaimInput` 内联 panel 字段的裁长（含 `CLAIM_PANEL_BUTTON_MAX = 80`），删除 `normalizeClaimPanelInput`。
+- `src/workers/db/achievement-store.ts`：`RoleClaimRow` 加七个 snake_case 列；`insertClaim` 写全部 panel 列，`updateClaim` 只写频道与文案、不写 `panel_message_id`；新增 `updateClaimMessage(guildId, id, messageId)`；删除 `readClaimPanel` / `upsertClaimPanel`。
 - `src/node/achievements/service.ts`：`saveClaim` 校验 `panelChannelId`，`keepsMessage = existing.panelChannelId === normalized.panelChannelId`；`updateClaim` 之后如果换了频道再单独 `updateClaimMessage(…, '')` 清空消息 id——`updateClaim` 本身不碰消息 id，避免和正在回写的发布抢同一列。新增 `recordClaimMessage`（找不到配置抛「找不到这条领取配置。」，值没变就不写库，变了写库并打 `[achievements] 常驻领取消息已记录 guild=… claim=… message=…`）。
-- `src/workers/discord/claim-panel.ts`：新增 `claimMessage(claim, copy?)`——标题 `copy.title || claim.label || '领取身份组'`，正文 `copy.description` 或内置一句 `点「领取」拿身份组，不想要了点「退还」，名额会放回去。`，条件与名额各一个 field，页脚可选；按钮行两条：`xiaoxue:claim-pick:<id>`（`style 3` 🎫）与 `xiaoxue:claim-drop:<id>`（`style 2` ↩️）。`publishClaimMessage(options, channelId, claim, copy?, messageId='')` 保留「有 id 先 PATCH，404 才 POST」：PATCH 2xx 回 `edited:true`，其它非 2xx 抛 `discord HTTP <status>: …`，POST 拿不到 id 抛 `discord 没有返回消息 id：…`。`claimListEmbed` / `claimSelectRows` 继续给 `/xiaoxue` 面板用。
-- `src/workers/http/achievement-routes.ts`：`claimOf` 读四个 panel 字段；`publish` 挂在 `/claims/:id` 之前注册也不冲突（POST 与 PUT/DELETE 不同方法），路由总数 27。
+- `src/workers/discord/claim-panel.ts`：新增 `claimMessage(claim, copy?)`——标题 `copy.title || claim.label || '领取身份组'`，正文 `copy.description` 或内置一句 `点「领取」拿身份组，不想要了点「退还」，名额会放回去。`，条件与名额各一个 field，页脚可选；按钮行两条：`xiaoxue:claim-pick:<id>`（`style 3` 🎫）与 `xiaoxue:claim-drop:<id>`（`style 2` ↩️），label 取这条配置的 `panelClaimLabel` / `panelDropLabel`，空串回落「领取」「退还」（`clip(…, 80)`）。`src/workers/discord/panel.ts` 的 `buildClaimView` 详情按钮同一规则。`publishClaimMessage(options, channelId, claim, copy?, messageId='')` 保留「有 id 先 PATCH，404 才 POST」：PATCH 2xx 回 `edited:true`，其它非 2xx 抛 `discord HTTP <status>: …`，POST 拿不到 id 抛 `discord 没有返回消息 id：…`。`claimListEmbed` / `claimSelectRows` 继续给 `/xiaoxue` 面板用。
+- `src/workers/http/achievement-routes.ts`：`claimOf` 读全部 panel 字段（含两个按钮文案）；`publish` 挂在 `/claims/:id` 之前注册也不冲突（POST 与 PUT/DELETE 不同方法），路由总数 27。
 - `src/node/main.ts`：`publishClaimMessage(guildId, claimId)` = 取配置 → 找不到抛「找不到这条领取配置。」→ 频道空抛「先在后台给这条领取配置填一个频道。」→ 调 `publishClaimMessage` 带上文案与旧消息 id → `recordClaimMessage` 回写。
 
 ### 104.5 规则
@@ -7173,18 +7176,18 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ### 104.6 后台
 
-- `web/src/pages/AchievementsPage.tsx`：删除整服「常驻领取消息」卡片；每条领取配置的编辑区加「频道 ID / 标题 / 正文 / 页脚」与「发布常驻消息」按钮，显示当前消息 id 三态（未发布 / 已发布 / 保存后待重发）。
+- `web/src/pages/AchievementsPage.tsx`：删除整服「常驻领取消息」卡片；每条领取配置的编辑区加「频道 ID / 标题 / 正文 / 页脚 / 领取按钮 / 退还按钮」与「发布常驻消息」按钮，显示当前消息 id 三态（未发布 / 已发布 / 保存后待重发）。按钮文案输入框留空即用默认值。
 - 新建但未保存的配置不能发布（按钮禁用并提示「先保存这条配置，再发布常驻消息。」）；发布前频道为空时提示先填频道并保存。
 - 发布成功后只在本地回填 `panelMessageId`，不整页刷新；文案按 `edited` 区分「已更新常驻领取消息。」与「已发布新的常驻领取消息。」。
 - Workers 回 501 时翻成「当前运行时不能发布常驻消息（需要 Node 运行时）。」。
 
 ### 104.7 验证
 
-- 定向：`test/achievements.panel.test.ts` 14 passed（清单下拉与空态、25 项截断、`claimMessage` 单条形状与文案覆盖、PATCH/404 重发、POST 请求形状）；`test/node.role-claims.test.ts` 21 passed（另加「文案保存裁长与非法频道」「同频道保留消息 id、换频道清空」「recordClaimMessage 回写与不存在报错」）；`test/node.migrate.test.ts` 27 passed（54 个迁移）；`test/discord.handler.test.ts` 25 passed；`test/admin.crud.test.ts` 39 passed（路由清单换成 `:id/publish`）。
-- 全量：主配置 112 files / 2041 passed；Node 配置 18 files / 214 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-BZ0KgZnV.js` 572.56 kB（gzip 155.54）；`npm run privacy:scan` 扫描 367 个文件 0 命中。
+- 定向：`test/achievements.panel.test.ts` 14 passed（清单下拉与空态、25 项截断、`claimMessage` 单条形状与文案覆盖、按钮文案默认值与按条覆盖、PATCH/404 重发、POST 请求形状）；`test/node.role-claims.test.ts` 21 passed（另加「文案保存裁长与非法频道」「同频道保留消息 id、换频道清空」「recordClaimMessage 回写与不存在报错」）；`test/node.migrate.test.ts` 27 passed（55 个迁移）；`test/discord.handler.test.ts` 25 passed；`test/admin.crud.test.ts` 39 passed（路由清单换成 `:id/publish`）。
+- 全量：主配置 112 files / 2041 passed；Node 配置 18 files / 214 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-BfI_-evH.js` 573.34 kB（gzip 155.66）；`npm run privacy:scan` 扫描 368 个文件 0 命中。
 - 真实 Discord 的「每条配置各发一条 → 改文案再点发布看是不是同一条 → 换频道再发布 → 删消息再发布」仍需部署后用管理员账号走一遍；自动化只覆盖请求形状与 store/service 语义。
 
 ### 104.8 回滚
 
-- 退回 `role-claims-2`：`role_claims` 上多出的五列旧版不读；`role_claim_panels` 已被删除，旧版后台的整服常驻消息卡片读到空，重新填频道与文案发布即可，已发出的单条消息仍在频道里。
+- 退回 `role-claims-3`：两列按钮文案旧版不读，两个按钮回到「领取」「退还」。退回 `role-claims-2`：`role_claims` 上多出的五列旧版不读；`role_claim_panels` 已被删除，旧版后台的整服常驻消息卡片读到空，重新填频道与文案发布即可，已发出的单条消息仍在频道里。
 - 退回 `role-claims-1`：后台每条配置的发布按钮按旧语义再发一条清单消息；单条消息不会被自动删。

@@ -168,6 +168,8 @@ interface RoleClaimRow {
   panel_title: string;
   panel_description: string;
   panel_footer: string;
+  panel_claim_label: string;
+  panel_drop_label: string;
 }
 
 function int(value: unknown): number {
@@ -358,6 +360,8 @@ function toRoleClaim(row: RoleClaimRow): RoleClaim {
     panelTitle: row.panel_title ?? '',
     panelDescription: row.panel_description ?? '',
     panelFooter: row.panel_footer ?? '',
+    panelClaimLabel: row.panel_claim_label ?? '',
+    panelDropLabel: row.panel_drop_label ?? '',
   };
 }
 
@@ -944,8 +948,9 @@ export class AchievementStore {
       .prepare(
         `INSERT INTO role_claims
            (id, guild_id, role_id, label, description, condition_type, condition_key, condition_value, capacity, duration_days, enabled, sort, created_at,
-            panel_channel_id, panel_message_id, panel_title, panel_description, panel_footer)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            panel_channel_id, panel_message_id, panel_title, panel_description, panel_footer,
+            panel_claim_label, panel_drop_label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         claim.id,
@@ -966,6 +971,8 @@ export class AchievementStore {
         claim.panelTitle,
         claim.panelDescription,
         claim.panelFooter,
+        claim.panelClaimLabel,
+        claim.panelDropLabel,
       )
       .run();
   }
@@ -976,7 +983,8 @@ export class AchievementStore {
         `UPDATE role_claims SET
            role_id = ?, label = ?, description = ?, condition_type = ?, condition_key = ?, condition_value = ?,
            capacity = ?, duration_days = ?, enabled = ?, sort = ?,
-           panel_channel_id = ?, panel_title = ?, panel_description = ?, panel_footer = ?
+           panel_channel_id = ?, panel_title = ?, panel_description = ?, panel_footer = ?,
+           panel_claim_label = ?, panel_drop_label = ?
          WHERE id = ? AND guild_id = ?`,
       )
       .bind(
@@ -994,6 +1002,8 @@ export class AchievementStore {
         claim.panelTitle,
         claim.panelDescription,
         claim.panelFooter,
+        claim.panelClaimLabel,
+        claim.panelDropLabel,
         claim.id,
         claim.guildId,
       )

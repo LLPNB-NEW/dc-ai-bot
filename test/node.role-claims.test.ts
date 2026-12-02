@@ -97,6 +97,8 @@ function input(overrides: Partial<RoleClaimInput> = {}): RoleClaimInput {
     panelTitle: '',
     panelDescription: '',
     panelFooter: '',
+    panelClaimLabel: '',
+    panelDropLabel: '',
     ...overrides,
   };
 }
@@ -348,10 +350,14 @@ describe('每条配置自己的常驻消息', () => {
       panelTitle: ' 来领猫娘 ',
       panelDescription: 'x'.repeat(2100),
       panelFooter: ' 有事找管理员 ',
+      panelClaimLabel: ' 来领 ',
+      panelDropLabel: 'y'.repeat(120),
     });
     expect(saved.panelTitle).toBe('来领猫娘');
     expect(saved.panelDescription).toHaveLength(2000);
     expect(saved.panelFooter).toBe('有事找管理员');
+    expect(saved.panelClaimLabel).toBe('来领');
+    expect(saved.panelDropLabel).toHaveLength(80);
     expect(saved.panelMessageId).toBe('');
     await expect(createClaim({ panelChannelId: 'not-a-channel' })).rejects.toThrow('频道 ID 看起来不对。');
   });
