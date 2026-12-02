@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 34 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 36 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6877,6 +6877,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §103 | `role-claims-2` | 2026-12-02 | 常驻领取消息可编辑 |
 | §104 | `role-claims-3` | 2026-12-02 | 一条领取配置一条常驻消息 |
 | §104 | `role-claims-4` | 2026-12-02 | 领取按钮文案按条可改 |
+| §104 | `role-claims-5` | 2026-12-02 | 点击常驻消息不再改写它 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7132,7 +7133,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 退回 `role-claims-1`：`role_claim_panels` 表留着无害，旧版不读它；后台每条配置的发布按钮会按旧语义再发一条新消息，已发布的常驻消息仍在频道里。没有新环境变量，数据库不用动。
 - 只想换频道或删消息：后台把频道 ID 改掉保存再发布（会发到新频道），旧消息手动删；只删消息不发布的话，下一次发布会因 PATCH 404 自动重发。
 
-## 104. 一条领取配置一条常驻消息（role-claims-3 / role-claims-4，2026-12-02）
+## 104. 一条领取配置一条常驻消息（role-claims-3 / role-claims-4 / role-claims-5，2026-12-02）
 
 ### 104.1 需求与边界
 
@@ -7142,6 +7143,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - `/xiaoxue` 面板的「领取」分区不变：仍是一张清单 + 下拉，选完在 ephemeral 里显示这一条的详情与按钮。
 - 旧的整服清单消息不再由代码维护：升级后管理员自己在频道里删掉那条旧消息即可，代码既不编辑也不删除它。
 - `role-claims-4` 补上同一形状下漏掉的一处：两个按钮的文案（默认「领取」「退还」）也按条可改，常驻消息与 `/xiaoxue` 详情卡两处共用这条配置上的文案。
+- `role-claims-5` 修点击副作用：成员点常驻消息上的「领取 / 退还」时，交互按「新开一条只有点击者可见的消息」ack（`type:5` + `flags:64`），随后的 `PATCH …/messages/@original` 改的是这条临时消息，频道里那条公共消息一个字都不改。此前一律用 `type:6`（更新原消息）ack，同一个 PATCH 就落在了公共常驻消息上，等于把它替换成某个人的领取结果。
 
 ### 104.2 数据与迁移（`0054_role_claim_messages.sql`）
 
@@ -7167,12 +7169,15 @@ grep -n '^## ' docs/architecture.md | tail -5
 - `src/workers/discord/claim-panel.ts`：新增 `claimMessage(claim, copy?)`——标题 `copy.title || claim.label || '领取身份组'`，正文 `copy.description` 或内置一句 `点「领取」拿身份组，不想要了点「退还」，名额会放回去。`，条件与名额各一个 field，页脚可选；按钮行两条：`xiaoxue:claim-pick:<id>`（`style 3` 🎫）与 `xiaoxue:claim-drop:<id>`（`style 2` ↩️），label 取这条配置的 `panelClaimLabel` / `panelDropLabel`，空串回落「领取」「退还」（`clip(…, 80)`）。`src/workers/discord/panel.ts` 的 `buildClaimView` 详情按钮同一规则。`publishClaimMessage(options, channelId, claim, copy?, messageId='')` 保留「有 id 先 PATCH，404 才 POST」：PATCH 2xx 回 `edited:true`，其它非 2xx 抛 `discord HTTP <status>: …`，POST 拿不到 id 抛 `discord 没有返回消息 id：…`。`claimListEmbed` / `claimSelectRows` 继续给 `/xiaoxue` 面板用。
 - `src/workers/http/achievement-routes.ts`：`claimOf` 读全部 panel 字段（含两个按钮文案）；`publish` 挂在 `/claims/:id` 之前注册也不冲突（POST 与 PUT/DELETE 不同方法），路由总数 27。
 - `src/node/main.ts`：`publishClaimMessage(guildId, claimId)` = 取配置 → 找不到抛「找不到这条领取配置。」→ 频道空抛「先在后台给这条领取配置填一个频道。」→ 调 `publishClaimMessage` 带上文案与旧消息 id → `recordClaimMessage` 回写。
+- `src/workers/discord/handler.ts`：只改 ack 的类型，不改结果怎么发。`panelComponentResponse` 认出 `PANEL_ACTION_CLAIM_PICK` / `PANEL_ACTION_CLAIM_DROP` 时回 `deferredEphemeralResponse()`（`{type:5,data:{flags:64}}`，与下拉选择同一条路径），其余动作仍是 `{type:6}`（`RESPONSE_TYPE_DEFERRED_UPDATE`）。`runPanelAction` 里领取/退还的成功、缺少 itemId、异常三条路径照旧 `editOriginalPayload` / `panelFailure`——ack 换成 type 5 之后，`@original` 指向的是刚新建的 ephemeral 消息，同一个 PATCH 从此落在它身上。
 
 ### 104.5 规则
 
 - 一条配置一条消息：频道、消息 id、文案都存在这条配置上。换频道保存会清空消息 id，下一次发布往新频道发；同一频道再点发布编辑原来那条；消息被删（PATCH 404）自动重发。
 - 保存文案仍然不碰 Discord：先保存再发布，草稿可以反复改。
 - 上下架身份组、改门槛不会自动刷新已经发出去的消息，要重发一次；停用的配置不再出现在 `/xiaoxue` 清单，但它已经发出去的那条消息不会自动删，需要管理员自己处理。
+- 常驻消息只由管理员发布/编辑，成员领取或退还都不会改动它：ack 是「新开一条只有点击者可见的消息」，结果（完成 / 没有成功 / 报错）只写进那条临时消息，频道里那条的文案、按钮、名额说明在点击后保持原样。名额变化要再点一次发布才会反映到消息上，这是刻意的——不给每个成员一次改写公共消息的机会。
+- `type:5` 与 `type:6` 的区别就是这条规则的实现边界：`type:6` 表示「我会更新这条消息」，`@original` 便是公共消息；`type:5` 表示「我会新发一条」，`@original` 是那条新消息。以后往常驻消息上加新按钮时，只要点击结果不该改写公共消息，就必须走 `deferredEphemeralResponse()`。
 
 ### 104.6 后台
 
@@ -7183,11 +7188,12 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ### 104.7 验证
 
-- 定向：`test/achievements.panel.test.ts` 14 passed（清单下拉与空态、25 项截断、`claimMessage` 单条形状与文案覆盖、按钮文案默认值与按条覆盖、PATCH/404 重发、POST 请求形状）；`test/node.role-claims.test.ts` 21 passed（另加「文案保存裁长与非法频道」「同频道保留消息 id、换频道清空」「recordClaimMessage 回写与不存在报错」）；`test/node.migrate.test.ts` 27 passed（55 个迁移）；`test/discord.handler.test.ts` 25 passed；`test/admin.crud.test.ts` 39 passed（路由清单换成 `:id/publish`）。
-- 全量：主配置 112 files / 2041 passed；Node 配置 18 files / 214 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-BfI_-evH.js` 573.34 kB（gzip 155.66）；`npm run privacy:scan` 扫描 368 个文件 0 命中。
+- 定向：`test/achievements.panel.test.ts` 14 passed（清单下拉与空态、25 项截断、`claimMessage` 单条形状与文案覆盖、按钮文案默认值与按条覆盖、PATCH/404 重发、POST 请求形状）；`test/node.role-claims.test.ts` 21 passed（另加「文案保存裁长与非法频道」「同频道保留消息 id、换频道清空」「recordClaimMessage 回写与不存在报错」）；`test/node.migrate.test.ts` 27 passed（55 个迁移）；`test/discord.handler.test.ts` 25 passed（`role-claims-5` 起「领取成功与退还失败都回 ephemeral 结果」改为断言两次点击的响应都是 `{type:5,data:{flags:64}}`——此前是 `{type:6}`——同时继续断言 PATCH body 里的结果标题与正文）；`test/admin.crud.test.ts` 39 passed（路由清单换成 `:id/publish`）。
+- 全量（`role-claims-5` 后重跑）：主配置 112 files / 2041 passed；Node 配置 18 files / 214 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 仍是 `dist/web/assets/index-BfI_-evH.js` 573.34 kB（gzip 155.66，这一版只动服务端）；`npm run privacy:scan` 扫描 368 个文件 0 命中。
 - 真实 Discord 的「每条配置各发一条 → 改文案再点发布看是不是同一条 → 换频道再发布 → 删消息再发布」仍需部署后用管理员账号走一遍；自动化只覆盖请求形状与 store/service 语义。
 
 ### 104.8 回滚
 
 - 退回 `role-claims-3`：两列按钮文案旧版不读，两个按钮回到「领取」「退还」。退回 `role-claims-2`：`role_claims` 上多出的五列旧版不读；`role_claim_panels` 已被删除，旧版后台的整服常驻消息卡片读到空，重新填频道与文案发布即可，已发出的单条消息仍在频道里。
+- 退回 `role-claims-4`：成员点一次领取就会把频道里那条公共消息替换成自己的结果，其他成员看到的是最后点击者的视图；能回退，但这个副作用会回来。
 - 退回 `role-claims-1`：后台每条配置的发布按钮按旧语义再发一条清单消息；单条消息不会被自动删。

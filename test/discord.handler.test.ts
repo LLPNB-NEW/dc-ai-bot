@@ -874,7 +874,9 @@ describe('成就与雪花命令', () => {
       await signedRequest(componentPayload('xiaoxue:claim-pick:claim-1')),
       pickCtx.ctx,
     );
-    expect(await pickResponse.json()).toEqual({ type: 6 });
+    // 领取/退还必须按「新开一条只有点击者可见的消息」ack：type 5 + flags 64。
+    // 这样随后 PATCH @original 改的是那条临时消息，而不是频道里那条公共常驻消息。
+    expect(await pickResponse.json()).toEqual({ type: 5, data: { flags: 64 } });
     await Promise.all(pickCtx.pending);
     const pickPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
     const pickBody = pickPatch?.body as { embeds: { title: string; description: string }[] };
@@ -882,7 +884,11 @@ describe('成就与雪花命令', () => {
     expect(pickBody.embeds[0].description).toContain('已领取身份组');
 
     const dropCtx = createContext();
-    await handler(await signedRequest(componentPayload('xiaoxue:claim-drop:claim-1')), dropCtx.ctx);
+    const dropResponse = await handler(
+      await signedRequest(componentPayload('xiaoxue:claim-drop:claim-1')),
+      dropCtx.ctx,
+    );
+    expect(await dropResponse.json()).toEqual({ type: 5, data: { flags: 64 } });
     await Promise.all(dropCtx.pending);
     const dropPatch = recorder.calls.filter((call) => call.method === 'PATCH').at(-1);
     const dropBody = dropPatch?.body as { embeds: { title: string; description: string }[] };

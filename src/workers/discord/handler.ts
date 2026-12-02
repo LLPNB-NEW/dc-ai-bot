@@ -376,7 +376,12 @@ function panelComponentResponse(
     ctx.waitUntil(runClaimSelect(runtime, target, selected));
     return jsonResponse(deferredEphemeralResponse());
   }
+  // 领取/退还也可能点在那条公共常驻消息上：必须按「新开一条只有点击者可见的消息」ack，
+  // 这样后面 PATCH @original 改的是这条临时消息，频道里那条常驻消息一个字都不动。
+  const privateReply =
+    action.action === PANEL_ACTION_CLAIM_PICK || action.action === PANEL_ACTION_CLAIM_DROP;
   ctx.waitUntil(runPanelAction(runtime, target, action, selected));
+  if (privateReply) return jsonResponse(deferredEphemeralResponse());
   return jsonResponse({ type: RESPONSE_TYPE_DEFERRED_UPDATE });
 }
 
