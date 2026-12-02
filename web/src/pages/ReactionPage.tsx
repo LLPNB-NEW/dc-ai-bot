@@ -170,6 +170,9 @@ function formatUpdatedAt(updatedAt: string): string {
   return value.toLocaleString('zh-CN', { hour12: false });
 }
 
+// 重新识图一次请求认几张：小到每批都在几秒内返回，才不会被反代的 100 秒上限掐成 524。
+const RECOGNIZE_BATCH = 6;
+
 // 抓取来源只有四种，标签固定翻中文。
 const STICKER_SOURCE_LABELS: Record<StickerSourceKind, string> = {
   attachment: '附件',
@@ -598,6 +601,7 @@ export default function ReactionPage() {
   }
 
   // 已有表情重新识图：早期用表情原名入库的那批，点一下让模型重新起名。
+  // 一次只认 RECOGNIZE_BATCH 张，按 id 游标循环到底：整库一次跑完会顶到反代 100 秒上限（HTTP 524）。
   async function recognizeStickerNames(): Promise<void> {
     if (stickerRecognizing) return;
     const target = guildId.trim();
@@ -605,24 +609,53 @@ export default function ReactionPage() {
     setStickerRecognizeSummary('');
     setStickerRecognizeError('');
     setStickerRecognizing(true);
+    let total = 0;
+    let processed = 0;
+    let renamed = 0;
+    let kept = 0;
+    let usedModel = false;
     try {
-      const result = await recognizeStickers(target);
-      if (result.total === 0) {
-        setStickerRecognizeSummary('库里还没有表情。');
-      } else if (!result.usedModel) {
+      let cursor = '';
+      for (;;) {
+        const result = await recognizeStickers(target, cursor, RECOGNIZE_BATCH);
+        total = result.total;
+        processed = Math.min(processed + result.processed, total);
+        renamed += result.renamed;
+        kept += result.kept;
+        usedModel = usedModel || result.usedModel;
+        if (total === 0) break;
         setStickerRecognizeSummary(
-          '没能从表情模型拿到名字（没配模型或这次调用失败），' + String(result.total) + ' 张都没动。',
+          '已处理 ' + String(processed) + '/' + String(total) + ' 张：' + String(renamed) +
+            ' 张换了新名字，' + String(kept) + ' 张没动…',
+        );
+        // 服务端说没有下一批、游标没往前走、或被删剩下零张，都收工，别死循环。
+        if (result.nextCursor === '' || result.nextCursor === cursor || result.processed === 0) break;
+        cursor = result.nextCursor;
+      }
+      if (total === 0) {
+        setStickerRecognizeSummary('库里还没有表情。');
+      } else if (!usedModel) {
+        setStickerRecognizeSummary(
+          '没能从表情模型拿到名字（没配模型或这次调用失败），' + String(total) + ' 张都没动。',
         );
       } else {
         setStickerRecognizeSummary(
-          '看了 ' + String(result.total) + ' 张：' + String(result.renamed) + ' 张换了新名字，' +
-            String(result.kept) + ' 张没动。',
+          '看了 ' + String(total) + ' 张：' + String(renamed) + ' 张换了新名字，' +
+            String(kept) + ' 张没动。',
         );
       }
       // 只有真的改了名字才刷新列表。
-      if (result.renamed > 0) await loadStickers(target);
+      if (renamed > 0) await loadStickers(target);
     } catch (err) {
+      // 半途断了也把已经改好的报出来，列表按实际改名情况刷新。
+      setStickerRecognizeSummary(
+        processed === 0
+          ? ''
+          : '已处理 ' + String(processed) + '/' + String(total) + ' 张，其中 ' + String(renamed) +
+              ' 张换了新名字；剩下的可以再点一次重新识图。',
+      );
       setStickerRecognizeError(describeStickerImportError(err));
+      if (renamed > 0) await loadStickers(target);
     } finally {
       setStickerRecognizing(false);
     }
@@ -1409,7 +1442,7 @@ export default function ReactionPage() {
         <div className="card">
           <h3>重新识图命名</h3>
           <p className="hint">
-            给库里已有的表情重新认一遍名字：默认名字全是表情原名，多半是导入时没配表情模型。只改名字，备注和来源不动；每 6 张一批，张数越多越慢。
+            给库里已有的表情重新认一遍名字：默认名字全是表情原名，多半是导入时没配表情模型。只改名字，备注和来源不动；一次认 6 张，页面会一批一批往下跑并显示进度，上百张要等一会儿。
           </p>
           {stickerRecognizeSummary === '' ? null : <p className="ok">{stickerRecognizeSummary}</p>}
           {stickerRecognizeError === '' ? null : <p className="error">{stickerRecognizeError}</p>}

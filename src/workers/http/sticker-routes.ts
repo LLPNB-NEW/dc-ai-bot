@@ -113,8 +113,11 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     const body = await readBody(c);
     const guildId = readGuildId(c, body);
     if (guildId === '') return badRequest(c);
+    // 一次只认一小批：整库一次跑完会顶到反代 100 秒上限（HTTP 524），界面按 id 游标循环调
+    const cursor = body === null ? '' : readText(body, 'cursor');
+    const limit = body === null ? Number.NaN : readCount(body);
     try {
-      const result = await stickers.recognize(guildId);
+      const result = await stickers.recognize(guildId, cursor, limit);
       return c.json({ ok: true, ...result });
     } catch (error) {
       return failure(c, error);

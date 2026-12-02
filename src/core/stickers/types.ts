@@ -135,16 +135,27 @@ export interface StickerImportResult {
   total: number;
 }
 
-/** 给库里已有表情重新认一遍名字的结果 */
+/**
+ * 重新识图一次请求处理几张：整库一次跑完会顶到反代/Cloudflare 的超时（100 秒就 524），
+ * 所以界面按游标一小批一小批地调，每批都在几秒内返回。
+ */
+export const STICKER_RENAME_LIMIT = 6;
+export const STICKER_RENAME_LIMIT_MAX = 24;
+
+/** 给库里已有表情重新认一遍名字：一次调用的结果 + 下次从哪继续 */
 export interface StickerRenameResult {
-  /** 这次看了几张 */
+  /** 库里一共多少张（每次调用都回，界面用来显示进度） */
   total: number;
+  /** 这次处理了几张 */
+  processed: number;
   /** 名字换成了模型给的名字 */
   renamed: number;
   /** 模型没给名字（或给的名字跟现在一样），原样不动 */
   kept: number;
   /** 表情模型这次真的给了名字；为 false 时通常是没配模型或调用失败 */
   usedModel: boolean;
+  /** 下次从哪张之后继续；空串表示这轮已经到底 */
+  nextCursor: string;
 }
 
 /** 后台管理端口：列表、改名、删除、取原图、批量导入 */
@@ -157,6 +168,6 @@ export interface StickerAdminPort {
   importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
   /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，命名同抓取（识图，失败回落表情名） */
   importEmojis(guildId: string, limit: number, createdBy: string): Promise<StickerImportResult>;
-  /** 库里已有的表情重新识图命名：补上早期用表情原名入库的那批，只改名字 */
-  recognize(guildId: string): Promise<StickerRenameResult>;
+  /** 库里已有的表情重新识图命名：按 id 游标分批，cursor 空串从最早开始，只改名字 */
+  recognize(guildId: string, cursor: string, limit: number): Promise<StickerRenameResult>;
 }

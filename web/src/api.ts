@@ -1118,25 +1118,43 @@ export async function importServerEmojis(guildId: string, limit: number): Promis
   return toStickerImportResult(result, '导入本服表情失败：服务器返回的数据不完整');
 }
 
-/** 重新识图命名的回包：看了几张、改了几张、几张没动，以及模型这次到底有没有给名字。 */
+/**
+ * 重新识图命名的回包：这一批处理了几张、改了几张、几张没动、模型有没有给名字，
+ * 以及下次从哪张之后继续（空串 = 这轮到底）。
+ */
 export interface StickerRenameResult {
   ok: true;
   total: number;
+  processed: number;
   renamed: number;
   kept: number;
   usedModel: boolean;
+  nextCursor: string;
 }
 
-/** POST /api/stickers/recognize：给库里已有的表情重新认一遍名字（每 6 张一批）。 */
-export async function recognizeStickers(guildId: string): Promise<StickerRenameResult> {
-  const result = await request<unknown>('POST', '/api/stickers/recognize', { guildId: guildId.trim() });
+/**
+ * POST /api/stickers/recognize：按 id 游标一小批一小批地重新认名字。
+ * 整库一次跑完会顶到反代 100 秒上限（HTTP 524），所以由界面循环调用。
+ */
+export async function recognizeStickers(
+  guildId: string,
+  cursor: string,
+  limit: number,
+): Promise<StickerRenameResult> {
+  const result = await request<unknown>('POST', '/api/stickers/recognize', {
+    guildId: guildId.trim(),
+    cursor,
+    limit,
+  });
   const source = toRecord(result);
   return {
     ok: true,
     total: toCount(source.total),
+    processed: toCount(source.processed),
     renamed: toCount(source.renamed),
     kept: toCount(source.kept),
     usedModel: source.usedModel === true,
+    nextCursor: typeof source.nextCursor === 'string' ? source.nextCursor : '',
   };
 }
 

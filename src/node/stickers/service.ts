@@ -34,6 +34,8 @@ import {
   STICKER_LIBRARY_MAX,
   STICKER_MAX_BYTES,
   STICKER_NAMING_BATCH,
+  STICKER_RENAME_LIMIT,
+  STICKER_RENAME_LIMIT_MAX,
 } from '../../core/stickers/types';
 import type {
   StickerAdminPort,
@@ -568,23 +570,29 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
   /**
    * 库里已有的表情重新认一遍名字：给早期「用表情原名入库」的那批补上描述性名字。
    * 只改 name，备注、来源、使用次数都不动；模型没给名字的那张保持原样。
-   * 按 STICKER_NAMING_BATCH 分批看图——一次几百张既慢又容易对错号。
+   *
+   * 一次只处理一小批（默认 STICKER_RENAME_LIMIT 张），由界面按 id 游标循环调用：
+   * 整库一次跑完会顶到反代/Cloudflare 的 100 秒上限，用户在后台看到的是 HTTP 524。
+   * 游标按 id 升序，改名不会把排序搅乱（按 name 排就不行）。
    */
-  async function recognize(guildId: string): Promise<StickerRenameResult> {
+  async function recognize(guildId: string, cursor: string, limit: number): Promise<StickerRenameResult> {
     if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
-    const entries = await store.list(guildId);
+    const total = await store.count(guildId);
+    // limit 没给、给 0 或给坏了都按默认一页走，别退化成一张一张地爬
+    const wanted = Number.isFinite(limit) && limit >= 1
+      ? Math.min(Math.trunc(limit), STICKER_RENAME_LIMIT_MAX)
+      : STICKER_RENAME_LIMIT;
+    const entries = await store.listForRename(guildId, cursor.trim(), wanted);
     let renamed = 0;
     let kept = 0;
     let usedModel = false;
-    for (let start = 0; start < entries.length; start += STICKER_NAMING_BATCH) {
-      const slice = entries.slice(start, start + STICKER_NAMING_BATCH);
-      const items: Array<{ entry: StickerEntry; data: Uint8Array }> = [];
-      for (const entry of slice) {
-        const found = await store.findData(guildId, entry.id);
-        if (found === null) continue;
-        items.push({ entry, data: bytesOfBase64(found.data) });
-      }
-      if (items.length === 0) continue;
+    const items: Array<{ entry: StickerEntry; data: Uint8Array }> = [];
+    for (const entry of entries) {
+      const found = await store.findData(guildId, entry.id);
+      if (found === null) continue;
+      items.push({ entry, data: bytesOfBase64(found.data) });
+    }
+    if (items.length > 0) {
       const described = await nameWithVision(
         items.map((item) => ({ mediaType: item.entry.mediaType, data: item.data })),
       );
@@ -610,11 +618,13 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
         }
       }
     }
+    const nextCursor = entries.length < wanted ? '' : entries[entries.length - 1].id;
     console.info(
-      '[stickers] 重新识图完成 guild=' + guildId + ' total=' + String(entries.length) +
-        ' renamed=' + String(renamed) + ' kept=' + String(kept) + ' model=' + String(usedModel),
+      '[stickers] 重新识图完成 guild=' + guildId + ' cursor=' + cursor.trim() + ' processed=' +
+        String(entries.length) + ' wanted=' + String(wanted) + ' renamed=' + String(renamed) +
+        ' kept=' + String(kept) + ' model=' + String(usedModel) + ' next=' + nextCursor,
     );
-    return { total: entries.length, renamed, kept, usedModel };
+    return { total, processed: entries.length, renamed, kept, usedModel, nextCursor };
   }
 
   async function send(guildId: string, query: string): Promise<StickerOutcome> {

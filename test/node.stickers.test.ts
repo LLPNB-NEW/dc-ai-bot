@@ -409,8 +409,8 @@ describe('§109 表情库：已有表情重新识图', () => {
       reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
       reply: '0 = 眯眼猫\n1 = 挥手',
     });
-    const result = await vision.recognize(GUILD);
-    expect(result).toEqual({ total: 2, renamed: 2, kept: 0, usedModel: true });
+    const result = await vision.recognize(GUILD, '', 0);
+    expect(result).toEqual({ total: 2, processed: 2, renamed: 2, kept: 0, usedModel: true, nextCursor: '' });
 
     // 列表按入库时间倒序、同时间按名字，这里只关心名字集合
     const list = await vision.list(GUILD);
@@ -432,10 +432,10 @@ describe('§109 表情库：已有表情重新识图', () => {
     ];
     await plain.importEmojis(GUILD, 200, '表情导入');
 
-    const result = await plain.recognize(GUILD);
-    expect(result).toEqual({ total: 2, renamed: 0, kept: 2, usedModel: false });
+    const result = await plain.recognize(GUILD, '', 0);
+    expect(result).toEqual({ total: 2, processed: 2, renamed: 0, kept: 2, usedModel: false, nextCursor: '' });
     expect((await plain.list(GUILD)).map((entry) => entry.name)).toEqual(['blobcat', 'wave']);
-    await expect(plain.recognize('')).rejects.toThrow('服务器 ID 不能为空。');
+    await expect(plain.recognize('', '', 0)).rejects.toThrow('服务器 ID 不能为空。');
   });
 
   it('模型给的名字跟自己一样时保持原样，不会变成「名字 2」', async () => {
@@ -451,8 +451,8 @@ describe('§109 表情库：已有表情重新识图', () => {
       reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
       reply: '0 = blobcat\n1 = wave',
     });
-    const result = await vision.recognize(GUILD);
-    expect(result).toEqual({ total: 2, renamed: 0, kept: 2, usedModel: true });
+    const result = await vision.recognize(GUILD, '', 0);
+    expect(result).toEqual({ total: 2, processed: 2, renamed: 0, kept: 2, usedModel: true, nextCursor: '' });
     expect((await vision.list(GUILD)).map((entry) => entry.name)).toEqual(['blobcat', 'wave']);
   });
 
@@ -468,9 +468,48 @@ describe('§109 表情库：已有表情重新识图', () => {
       reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
       reply: '0 = 猫\n1 = 猫',
     });
-    const result = await vision.recognize(GUILD);
-    expect(result).toEqual({ total: 2, renamed: 2, kept: 0, usedModel: true });
+    const result = await vision.recognize(GUILD, '', 0);
+    expect(result).toEqual({ total: 2, processed: 2, renamed: 2, kept: 0, usedModel: true, nextCursor: '' });
     expect((await vision.list(GUILD)).map((entry) => entry.name)).toEqual(['猫', '猫 2']);
+  });
+
+  it('按 id 游标一页一页认，最后一页的 nextCursor 是空串', async () => {
+    const plain = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'e1', animated: false },
+      { id: '223456789012345678', name: 'e2', animated: false },
+      { id: '323456789012345678', name: 'e3', animated: false },
+      { id: '423456789012345678', name: 'e4', animated: false },
+      { id: '523456789012345678', name: 'e5', animated: false },
+    ];
+    const imported = await plain.importEmojis(GUILD, 200, '表情导入');
+    expect(imported.imported).toHaveLength(5);
+
+    const vision = await makeService({
+      reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
+      reply: '0 = 甲\n1 = 乙',
+    });
+    const lookupsBefore = modelLookups;
+    const processed: number[] = [];
+    let renamed = 0;
+    let cursor = '';
+    for (let round = 0; round < 5; round += 1) {
+      const page = await vision.recognize(GUILD, cursor, 2);
+      expect(page.total).toBe(5);
+      processed.push(page.processed);
+      renamed += page.renamed;
+      cursor = page.nextCursor;
+      if (cursor === '') break;
+    }
+    // 5 张按每页 2 张：2 + 2 + 1，最后一页之后游标清空
+    expect(processed).toEqual([2, 2, 1]);
+    expect(cursor).toBe('');
+    expect(renamed).toBe(5);
+    // 每页单独问一次模型，不是整库塞一次（导入那一次的调用不算在内）
+    expect(modelLookups - lookupsBefore).toBe(3);
+    const names = (await vision.list(GUILD)).map((entry) => entry.name);
+    expect(names).toHaveLength(5);
+    expect(new Set(names).size).toBe(5);
   });
 });
 

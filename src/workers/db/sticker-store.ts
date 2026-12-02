@@ -71,6 +71,19 @@ export class StickerStore {
     return result.results.map(toEntry);
   }
 
+  /** 重新识图的游标分页：按 id 升序（改名不会改变顺序，界面一次只跑一小批） */
+  async listForRename(guildId: string, afterId: string, limit: number): Promise<StickerEntry[]> {
+    const result = await this.#db
+      .prepare(
+        'SELECT ' +
+          STICKER_COLUMNS +
+          ' FROM sticker_library WHERE guild_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
+      )
+      .bind(guildId, afterId, limit)
+      .all<StickerRow>();
+    return result.results.map(toEntry);
+  }
+
   async count(guildId: string): Promise<number> {
     const row = await this.#db
       .prepare('SELECT COUNT(*) AS total FROM sticker_library WHERE guild_id = ?')
