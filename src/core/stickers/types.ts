@@ -161,6 +161,16 @@ export interface StickerRenameResult {
   nextCursor: string;
 }
 
+/** 批量改范围或批量删除的一次结果：逐张做，坏的单独计数，不整批回滚 */
+export interface StickerBulkResult {
+  /** 真的改掉 / 删掉的张数 */
+  done: number;
+  /** 已经不在库里（或不在可见范围）的张数 */
+  missing: number;
+  /** 写库失败的张数（例如同一张图已经有全局副本） */
+  failed: number;
+}
+
 /** 后台管理端口：列表、改名、删除、取原图、批量导入 */
 export interface StickerAdminPort {
   list(guildId: string): Promise<StickerEntry[]>;
@@ -189,6 +199,10 @@ export interface StickerAdminPort {
   ): Promise<StickerImportResult>;
   /** 改共享范围：true = 所有服务器都能贴，false = 收回本服 */
   setGlobal(guildId: string, id: string, isGlobal: boolean): Promise<StickerEntry>;
+  /** 批量改共享范围：逐张写，缺的算 missing、写失败的算 failed，一张出错不影响其余 */
+  setGlobalMany(guildId: string, ids: readonly string[], isGlobal: boolean): Promise<StickerBulkResult>;
+  /** 批量删除：逐张删，缺的算 missing */
+  removeMany(guildId: string, ids: readonly string[]): Promise<StickerBulkResult>;
   /** 库里已有的表情重新识图命名：按 id 游标分批，cursor 空串从最早开始，只改名字 */
   recognize(guildId: string, cursor: string, limit: number): Promise<StickerRenameResult>;
 }

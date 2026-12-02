@@ -33,6 +33,16 @@ function readUrls(body: Record<string, unknown>): string[] {
   return text === '' ? [] : extractImageLinks(text);
 }
 
+/** 批量操作的 id 清单：只收字符串，空串与前后空白丢掉 */
+function readIds(body: Record<string, unknown>): string[] {
+  const raw = body['ids'];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item !== '');
+}
+
 /** 数量框：非数字就交给服务层取默认值，不在路由里报错 */
 function readCount(body: Record<string, unknown>): number {
   const value = body['limit'];
@@ -134,6 +144,31 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     try {
       const result = await stickers.recognize(guildId, cursor, limit);
       return c.json({ ok: true, ...result });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  // 批量操作：多选之后一次改共享范围或一次删除；逐张做，缺的/坏的计数后照样继续
+  app.post('/api/stickers/bulk', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    const ids = body === null ? [] : readIds(body);
+    if (guildId === '' || ids.length === 0) return badRequest(c);
+    const action = body === null ? '' : readText(body, 'action');
+    // 改范围必须显式说清改成什么，漏传 global 就 400，别把「收回本服」当默认
+    if (action === 'scope' && (body === null || !('global' in body))) return badRequest(c);
+    try {
+      if (action === 'scope' && body !== null) {
+        const result = await stickers.setGlobalMany(guildId, ids, readFlag(body, 'global'));
+        return c.json({ ok: true, ...result });
+      }
+      if (action === 'delete') {
+        const result = await stickers.removeMany(guildId, ids);
+        return c.json({ ok: true, ...result });
+      }
+      return badRequest(c);
     } catch (error) {
       return failure(c, error);
     }

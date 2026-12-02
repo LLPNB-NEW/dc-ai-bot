@@ -40,6 +40,7 @@ import {
 import type {
   StickerAdminPort,
   StickerAction,
+  StickerBulkResult,
   StickerCandidate,
   StickerEntry,
   StickerImportResult,
@@ -125,6 +126,18 @@ function linkLabel(url: string): string {
   } catch {
     return base;
   }
+}
+
+/** 批量操作的 id 清单：去空白、去重、封顶（一次最多摸一遍库的容量，别让请求无限长） */
+function uniqueStickerIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (id === '') continue;
+    seen.add(id);
+    if (seen.size >= STICKER_LIBRARY_MAX) break;
+  }
+  return [...seen];
 }
 
 /** HTTP 状态码写在错误里：调用方要靠它区分「消息没了（404）」与「其它失败」 */
@@ -668,6 +681,58 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     return '库里 ' + String(entries.length) + ' 张' + scope + '：' + names.join('、') + suffix;
   }
 
+  async function setGlobalMany(
+    guildId: string,
+    ids: readonly string[],
+    isGlobal: boolean,
+  ): Promise<StickerBulkResult> {
+    if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+    const wanted = uniqueStickerIds(ids);
+    if (wanted.length === 0) throw new Error('至少要选一张表情。');
+    let done = 0;
+    let missing = 0;
+    let failed = 0;
+    for (const id of wanted) {
+      try {
+        const updated = await store.setGlobal(guildId, id, isGlobal);
+        if (updated === null) missing += 1;
+        else done += 1;
+      } catch (error) {
+        failed += 1;
+        console.warn('[stickers] 批量改共享范围失败 id=' + id + '：' + describeError(error));
+      }
+    }
+    console.info(
+      '[stickers] 批量共享范围 guild=' + guildId + ' global=' + String(isGlobal) +
+        ' done=' + String(done) + ' missing=' + String(missing) + ' failed=' + String(failed),
+    );
+    return { done, missing, failed };
+  }
+
+  async function removeMany(guildId: string, ids: readonly string[]): Promise<StickerBulkResult> {
+    if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+    const wanted = uniqueStickerIds(ids);
+    if (wanted.length === 0) throw new Error('至少要选一张表情。');
+    let done = 0;
+    let missing = 0;
+    let failed = 0;
+    for (const id of wanted) {
+      try {
+        const removed = await store.remove(guildId, id);
+        if (removed) done += 1;
+        else missing += 1;
+      } catch (error) {
+        failed += 1;
+        console.warn('[stickers] 批量删除失败 id=' + id + '：' + describeError(error));
+      }
+    }
+    console.info(
+      '[stickers] 批量删除 guild=' + guildId + ' done=' + String(done) +
+        ' missing=' + String(missing) + ' failed=' + String(failed),
+    );
+    return { done, missing, failed };
+  }
+
   return {
     available(guildId: string): boolean {
       return guildId.trim() !== '';
@@ -713,6 +778,8 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
       return updated;
     },
 
+    setGlobalMany,
+    removeMany,
     importUrls,
     importEmojis,
     recognize,

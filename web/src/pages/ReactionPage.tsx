@@ -8,6 +8,8 @@ import {
   REACTION_TEMPLATE_MAX_CHARS,
   REACTION_TEMPLATE_VARS,
   STICKER_IMPORT_BATCH,
+  bulkDeleteStickers,
+  bulkSetStickerScope,
   deleteBodyEmojiGuide,
   deleteEmojiAlias,
   deleteReactionGuide,
@@ -51,6 +53,7 @@ import {
   type ReactionModelConfig,
   type ReactionTemplateItem,
   type Scope,
+  type StickerBulkResult,
   type StickerEntry,
   type StickerSourceKind,
 } from '../api';
@@ -117,6 +120,25 @@ function describeStickerImportError(error: unknown): string {
     if (message !== '') return message;
   }
   return describeStickerError(error);
+}
+
+// 批量改范围 / 删除的回执：成功的张数写清楚，缺的与没改成的再补一句。
+function buildStickerBulkMessage(action: 'global' | 'guild' | 'delete', result: StickerBulkResult): string {
+  const done = String(result.done);
+  const head =
+    action === 'delete'
+      ? '已删除 ' + done + ' 张'
+      : action === 'global'
+        ? '已把 ' + done + ' 张设为全服可用'
+        : '已把 ' + done + ' 张设为仅本服';
+  if (result.missing === 0 && result.failed === 0) return head;
+  return head + '；' + String(result.missing) + ' 张已不在库里，' + String(result.failed) + ' 张没改成';
+}
+
+// 批量勾选只认当前列表里的 id：换服 / 单条删除后不会留下看不见的选中项。
+function pickSelectedStickerIds(items: StickerEntry[], selected: string[]): string[] {
+  const keys = new Set(selected);
+  return items.filter((item) => keys.has(item.id)).map((item) => item.id);
 }
 
 // 门牌 reaction-guide-1 / reaction-template-1：一层的 key 就是 scope + scopeId（global 的 scopeId 固定空串）。
@@ -272,9 +294,12 @@ export default function ReactionPage() {
   const [templateError, setTemplateError] = useState('');
   const [stickerItems, setStickerItems] = useState<StickerEntry[]>([]);
   const [stickerEdits, setStickerEdits] = useState<Record<string, StickerDraft>>({});
-  const [stickerBusy, setStickerBusy] = useState<{ id: string; action: 'save' | 'delete' | 'scope' } | null>(
-    null,
-  );
+  const [stickerBusy, setStickerBusy] = useState<{
+    id: string;
+    action: 'save' | 'delete' | 'scope' | 'bulk-scope' | 'bulk-delete';
+  } | null>(null);
+  // 批量操作的选中集合：只存 id，渲染时再按当前列表筛。
+  const [stickerSelectedIds, setStickerSelectedIds] = useState<string[]>([]);
   const [stickerMessage, setStickerMessage] = useState('');
   const [stickerError, setStickerError] = useState('');
   const [stickerImportText, setStickerImportText] = useState('');
@@ -306,8 +331,9 @@ export default function ReactionPage() {
 
   useEffect(() => {
     const target = guildId.trim();
-    // 换了服务器 ID 就不是同一批表情了，已选的目标作废。
+    // 换了服务器 ID 就不是同一批表情了，已选的目标与批量勾选都作废。
     setTargetEmojiId('');
+    setStickerSelectedIds([]);
     if (target === '') {
       setAliasItems([]);
       setLiveEmojis([]);
@@ -537,6 +563,69 @@ export default function ReactionPage() {
         return next;
       });
       setStickerMessage('已删除' + label);
+    } catch (err) {
+      setStickerError(describeStickerError(err));
+    } finally {
+      setStickerBusy(null);
+    }
+  }
+
+  function toggleStickerSelected(id: string): void {
+    if (stickerBusy !== null) return;
+    setStickerSelectedIds((previous) =>
+      previous.includes(id) ? previous.filter((item) => item !== id) : previous.concat([id]),
+    );
+  }
+
+  // 全选 = 选中当前列表里的所有表情；已经全选时再点一下清空。
+  function toggleSelectAllStickers(): void {
+    if (stickerBusy !== null) return;
+    const selected = pickSelectedStickerIds(stickerItems, stickerSelectedIds);
+    setStickerSelectedIds(selected.length === stickerItems.length ? [] : stickerItems.map((item) => item.id));
+  }
+
+  async function applyBulkStickerScope(isGlobal: boolean): Promise<void> {
+    if (stickerBusy !== null) return;
+    const target = guildId.trim();
+    const ids = pickSelectedStickerIds(stickerItems, stickerSelectedIds);
+    if (target === '' || ids.length === 0) return;
+    setStickerMessage('');
+    setStickerError('');
+    setStickerBusy({ id: '', action: 'bulk-scope' });
+    try {
+      const result = await bulkSetStickerScope(target, ids, isGlobal);
+      setStickerMessage(buildStickerBulkMessage(isGlobal ? 'global' : 'guild', result));
+      setStickerSelectedIds([]);
+      await loadStickers(target);
+    } catch (err) {
+      setStickerError(describeStickerError(err));
+    } finally {
+      setStickerBusy(null);
+    }
+  }
+
+  async function removeSelectedStickers(): Promise<void> {
+    if (stickerBusy !== null) return;
+    const target = guildId.trim();
+    const ids = pickSelectedStickerIds(stickerItems, stickerSelectedIds);
+    if (target === '' || ids.length === 0) return;
+    const keys = new Set(ids);
+    const globalCount = stickerItems.filter((item) => keys.has(item.id) && item.isGlobal).length;
+    // 全局表情是跨服务器共用的：选中里有它就必须先把这层后果说清。
+    const warning =
+      globalCount === 0
+        ? '确定删除选中的 ' + String(ids.length) + ' 张表情？删除后不能再恢复'
+        : '确定删除选中的 ' + String(ids.length) + ' 张表情？其中 ' + String(globalCount) +
+          ' 张是全服可用，删掉后其它服务器也会失去它们';
+    if (!window.confirm(warning)) return;
+    setStickerMessage('');
+    setStickerError('');
+    setStickerBusy({ id: '', action: 'bulk-delete' });
+    try {
+      const result = await bulkDeleteStickers(target, ids);
+      setStickerMessage(buildStickerBulkMessage('delete', result));
+      setStickerSelectedIds([]);
+      await loadStickers(target);
     } catch (err) {
       setStickerError(describeStickerError(err));
     } finally {
@@ -1007,6 +1096,11 @@ export default function ReactionPage() {
   const templateTargetDisabled =
     templateBusy !== '' || (templateScope !== 'global' && templateScopeId.trim() === '');
   const templateSaveDisabled = templateTargetDisabled || templateDraft.trim() === '';
+  // 批量工具条只认当前列表：选中集合渲染时按现有 id 筛一遍，换服 / 单条删除后计数不会虚高。
+  const selectedStickerIds = pickSelectedStickerIds(stickerItems, stickerSelectedIds);
+  const stickerSelectedSet = new Set(selectedStickerIds);
+  const allStickersSelected = stickerItems.length > 0 && selectedStickerIds.length === stickerItems.length;
+  const stickerBulkDisabled = stickerBusy !== null || selectedStickerIds.length === 0;
 
   return (
     <div className="page reaction">
@@ -1507,6 +1601,44 @@ export default function ReactionPage() {
         </div>
         {stickerMessage === '' ? null : <p className="ok">{stickerMessage}</p>}
         {stickerError === '' ? null : <p className="error">{stickerError}</p>}
+        {stickerItems.length === 0 ? null : (
+          <div className="actions">
+            <label className="row checkbox">
+              <input
+                type="checkbox"
+                checked={allStickersSelected}
+                disabled={stickerBusy !== null}
+                onChange={toggleSelectAllStickers}
+              />
+              <span>全选</span>
+            </label>
+            <span className="hint">已选 {String(selectedStickerIds.length)} 张</span>
+            <button
+              type="button"
+              className="primary small"
+              disabled={stickerBulkDisabled}
+              onClick={() => void applyBulkStickerScope(true)}
+            >
+              {stickerBusy !== null && stickerBusy.action === 'bulk-scope' ? '处理中…' : '设为全服可用'}
+            </button>
+            <button
+              type="button"
+              className="ghost small"
+              disabled={stickerBulkDisabled}
+              onClick={() => void applyBulkStickerScope(false)}
+            >
+              设为仅本服
+            </button>
+            <button
+              type="button"
+              className="danger small"
+              disabled={stickerBulkDisabled}
+              onClick={() => void removeSelectedStickers()}
+            >
+              {stickerBusy !== null && stickerBusy.action === 'bulk-delete' ? '删除中…' : '删除选中'}
+            </button>
+          </div>
+        )}
         {stickerItems.length === 0 ? (
           stickerError === '' ? (
             <p className="hint">
@@ -1523,6 +1655,15 @@ export default function ReactionPage() {
               return (
                 <li key={item.id}>
                   <div className="row">
+                    <label className="row checkbox">
+                      <input
+                        type="checkbox"
+                        aria-label="选中这张表情"
+                        checked={stickerSelectedSet.has(item.id)}
+                        disabled={stickerBusy !== null}
+                        onChange={() => toggleStickerSelected(item.id)}
+                      />
+                    </label>
                     <img
                       src={stickerFileUrl(item.guildId === '' ? guildId.trim() : item.guildId, item.id)}
                       alt=""

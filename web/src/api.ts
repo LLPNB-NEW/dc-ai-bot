@@ -1059,6 +1059,48 @@ export async function deleteSticker(guildId: string, id: string): Promise<void> 
   );
 }
 
+/** POST /api/stickers/bulk 的 200：成功的、已不在库里的、没改成的分开报。 */
+export interface StickerBulkResult {
+  done: number;
+  missing: number;
+  failed: number;
+}
+
+/** 批量回执的三个计数取有限数字，缺省 0。 */
+function toStickerBulkResult(raw: unknown): StickerBulkResult {
+  const source = toRecord(raw);
+  return {
+    done: toCount(source.done),
+    missing: toCount(source.missing),
+    failed: toCount(source.failed),
+  };
+}
+
+/** POST /api/stickers/bulk action=scope：一次把多条表情改成全服可用 / 仅本服。 */
+export async function bulkSetStickerScope(
+  guildId: string,
+  ids: string[],
+  isGlobal: boolean,
+): Promise<StickerBulkResult> {
+  const result = await request<unknown>('POST', '/api/stickers/bulk', {
+    guildId: guildId.trim(),
+    ids,
+    action: 'scope',
+    global: isGlobal,
+  });
+  return toStickerBulkResult(result);
+}
+
+/** POST /api/stickers/bulk action=delete：一次删掉多条表情。 */
+export async function bulkDeleteStickers(guildId: string, ids: string[]): Promise<StickerBulkResult> {
+  const result = await request<unknown>('POST', '/api/stickers/bulk', {
+    guildId: guildId.trim(),
+    ids,
+    action: 'delete',
+  });
+  return toStickerBulkResult(result);
+}
+
 /** 只喂给 <img src>：鉴权走同源 cookie，这里不发任何请求。 */
 export function stickerFileUrl(guildId: string, id: string): string {
   return '/api/stickers/' + encodeURIComponent(id) + '/file?guildId=' + encodeURIComponent(guildId);

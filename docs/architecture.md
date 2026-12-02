@@ -6813,7 +6813,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ## 99. 门牌索引与发布清单（文档梳理，不换门牌，2026-12-02）
 
-这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，落地时 `GATEWAY_BUILD` 保持 `music-store-1` 不动（随后依次换成 `music-rooms-1`、`music-clear-1` / `music-clear-2`、`role-claims-1` … `role-claims-5`、`sticker-library-1`，现版见 §105）。
+这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，落地时 `GATEWAY_BUILD` 保持 `music-store-1` 不动（随后依次换成 `music-rooms-1`、`music-clear-1` / `music-clear-2`、`role-claims-1` … `role-claims-5`、`sticker-library-1` … `sticker-library-7`，现版见 §111）。
 
 ### 99.1 门牌是什么，什么时候换
 
@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 44 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 45 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6886,6 +6886,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §109 | `sticker-library-5` | 2026-12-03 | 已有表情重新识图 |
 | §109 | `sticker-library-6` | 2026-12-03 | 重新识图改为游标分页 |
 | §110 | `sticker-library-7` | 2026-12-03 | 表情可全服共享 |
+| §111 | `sticker-library-8` | 2026-12-03 | 表情库多选批量 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7478,7 +7479,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 验证：`test/node.stickers.test.ts` 17 passed（新增分页一例：5 张按每页 2 张连调 3 次，`processed` 为 2+2+1，`nextCursor` 最后为空串，模型恰被问 3 次）；`npm run typecheck` / `typecheck:web` exit 0；全量 114 files / 2059 passed 与 Node 19 files / 231 passed + 2 skipped；`npm run privacy:scan` 378 文件 0 命中。回滚 = `docker tag dc-ai-bot-bot:sticker-library-5 latest && docker compose up -d bot`：旧接口只收 `{ guildId }`，新版页面带着 `cursor`/`limit` 调它会回 200 并一次跑完整库——524 会回来，但数据不会写坏。
 
-## 110. 表情库：全服共享（sticker-library-7，2026-12-03）
+## 110. 表情库：全服共享（sticker-library-7，2026-12-03，多选批量见 §111）
 
 表情库最初是「一个服务器一个库」：`sticker_library.guild_id` 记归属，所有查询都只看本服。用户问「怎么让表情包在所有服务器上用」——这一版给每条表情加一个「所有服务器可用」开关，勾上的那张在任何服务器都能贴。
 
@@ -7539,3 +7540,45 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 - 退回 `sticker-library-6`：旧构建不读 `is_global` 列，全局表情在别的服务器立刻不可见（数据还在，重新上线即恢复）；`POST /:id/scope` 在旧构建是 404，后台切换按钮会报错。
 - 迁移不回退：`0057` 只追加列与索引，不回改旧列；要彻底清掉得手工 `DROP INDEX` / 重建表，不属于常规回滚。
+## 111. 表情库：多选与批量操作（sticker-library-8，2026-12-03）
+
+### 111.1 需求与边界
+
+- 后台表情库多选：「已有表情加个多选和全部」——每张卡片带复选框，工具条有全选、已选计数、设为全服可用、设为仅本服、删除选中。
+- 只做两件批量动作：改共享范围、删除。批量导入与重新识图仍是各自的整批入口，不走勾选。
+- 逐张落库，不是事务：一张坏掉不影响其余；缺的回 `missing`、写库失败回 `failed`，界面按 `done / missing / failed` 拼一句回执。
+
+### 111.2 契约
+
+- `POST /api/stickers/bulk`
+  - body `{ guildId, ids: string[], action: 'scope', global: boolean }` 或 `{ guildId, ids, action: 'delete' }`
+  - 200 `{ ok: true, done, missing, failed }`
+  - `guildId` 空 / `ids` 空 / `action` 不认识 / `scope` 漏 `global` → 400 `BAD_REQUEST`；未装配 → 501 `STICKERS_UNAVAILABLE`；其余 500 `STICKERS_FAILED`
+- 端口：`StickerAdminPort.setGlobalMany(guildId, ids, isGlobal)` 与 `removeMany(guildId, ids)`，都回 `StickerBulkResult { done, missing, failed }`。
+- id 清单在服务层 trim、去空、去重、封顶 `STICKER_LIBRARY_MAX` 条。
+- 批量改范围沿用单条的可见性规则（`WHERE id = ? AND (guild_id = ? OR is_global = 1)`），所以任何服的后台都能把全局表情收回或删掉。
+
+### 111.3 实现
+
+- `src/workers/db/sticker-store.ts` 不动：批量直接循环 `setGlobal` / `remove`，复用已有的可见性 WHERE。
+- `src/node/stickers/service.ts`：`uniqueStickerIds`（trim / 去重 / 封顶）+ `setGlobalMany` / `removeMany`；单张抛错只 warn `[stickers] 批量…失败 id=…` 并记 `failed`，不中断整批；结束时打 `[stickers] 批量共享范围 …` 或 `[stickers] 批量删除 …`。
+- `src/workers/http/sticker-routes.ts`：`readIds` 只收字符串数组；`POST /api/stickers/bulk` 注册在 `/:id/scope` 之前。
+- 后台（`web/src/pages/ReactionPage.tsx`）：每卡复选框 + 工具条；全选按当前列表算，已全选再点清空；选中集合渲染时按当前列表筛（换服、单条删除后不会留下看不见的选中项）；删除确认在含全局表情时额外说明「其它服务器也会失去它们」；批量期间复用 `stickerBusy` 锁住单条按钮。
+
+### 111.4 规则
+
+- 批量只吃当前可见的表情：别的服的私有表情即使 id 给得出来，store 的可见性 WHERE 也会当 `missing`，不会被误删。
+- 批量删除全局表情会连累所有服务器，界面必须先确认；后端不额外拦。
+- 批量操作不做事务回滚：已经改掉的不会因为后面一张失败而恢复。
+
+### 111.5 验证
+
+- `test/node.stickers.test.ts`：§111 两例（批量设全局后跨服可见、缺 id 计 `missing`、收回后消失；批量删除、再删同一批算 `missing`、空清单与空 `guildId` 报错），文件 22 passed。
+- `test/admin.crud.test.ts` 路由清单加 `POST /api/stickers/bulk`（39 passed）；`test/gateway.node.test.ts` 门牌断言改 `sticker-library-8`（7 passed）。
+- `npm run test:all`：主配置 114 files / 2059 passed；Node 配置 19 files / 236 passed + 2 skipped。
+- `npm run typecheck` / `typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-DgIRg6cw.js` 588.98 kB（gzip 159.93）+ `index-DGvGmigt.css` 31.83 kB。
+- `npm run privacy:scan`：380 个文件 0 命中。
+
+### 111.6 回滚
+
+- 退回 `sticker-library-7`：旧构建没有 `/api/stickers/bulk`（404），后台批量按钮会报错；数据模型没变，已改的范围与已删的表情不会回来。

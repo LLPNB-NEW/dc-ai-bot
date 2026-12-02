@@ -588,6 +588,52 @@ describe('§110 表情库：所有服务器可用', () => {
   });
 });
 
+describe('§111 表情库：多选批量操作', () => {
+  const EMOJIS = [
+    { id: '111111111111111111', name: 'a', animated: false },
+    { id: '222222222222222222', name: 'b', animated: false },
+    { id: '333333333333333333', name: 'c', animated: false },
+  ];
+
+  async function seed(stickers: StickerService): Promise<string[]> {
+    emojis = EMOJIS;
+    const result = await stickers.importEmojis(GUILD, 10, '表情导入');
+    return result.imported.map((item) => item.id);
+  }
+
+  it('批量设成全服可用：隔壁服立刻看得见，缺的单独计数，收回后消失', async () => {
+    const stickers = await makeService();
+    const ids = await seed(stickers);
+    const other = 'guild-2';
+
+    // 重复 id 去重、库外的 id 记 missing，其余照改
+    const shared = await stickers.setGlobalMany(GUILD, [...ids, 'missing-1', ids[0]], true);
+    expect(shared).toEqual({ done: 3, missing: 1, failed: 0 });
+    expect((await stickers.list(other)).map((entry) => entry.name).sort()).toEqual(['a', 'b', 'c']);
+
+    const back = await stickers.setGlobalMany(GUILD, ids, false);
+    expect(back).toEqual({ done: 3, missing: 0, failed: 0 });
+    expect(await stickers.list(other)).toHaveLength(0);
+  });
+
+  it('批量删除：删掉的消失，再删同一批算 missing，空清单直接报错', async () => {
+    const stickers = await makeService();
+    const ids = await seed(stickers);
+
+    expect(await stickers.removeMany(GUILD, [ids[0], ids[1], 'missing-1'])).toEqual({
+      done: 2,
+      missing: 1,
+      failed: 0,
+    });
+    expect((await stickers.list(GUILD)).map((entry) => entry.name)).toEqual(['c']);
+
+    expect(await stickers.removeMany(GUILD, ids)).toEqual({ done: 1, missing: 2, failed: 0 });
+    await expect(stickers.removeMany(GUILD, [])).rejects.toThrow('至少要选一张表情。');
+    await expect(stickers.removeMany('', ids)).rejects.toThrow('服务器 ID 不能为空。');
+    await expect(stickers.setGlobalMany(GUILD, ['  ', ''], true)).rejects.toThrow('至少要选一张表情。');
+  });
+});
+
 describe('§105 表情库：后台管理', () => {
   it('改名去空白并按上限裁、空名字报错、删除幂等报错', async () => {
     const stickers = await makeService();
