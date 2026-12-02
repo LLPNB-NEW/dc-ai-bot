@@ -393,6 +393,87 @@ describe('§108 表情库：导入本服自定义表情', () => {
   });
 });
 
+describe('§109 表情库：已有表情重新识图', () => {
+  it('给早期用表情原名入库的那批补上描述性名字，备注与来源不动', async () => {
+    const plain = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: true },
+    ];
+    const imported = await plain.importEmojis(GUILD, 200, '表情导入');
+    expect(imported.imported.map((item) => item.name)).toEqual(['blobcat', 'wave']);
+    // 手动写过备注的那张，重新识图之后备注必须还在
+    await plain.rename(GUILD, imported.imported[0].id, { name: 'blobcat', description: '会眨眼的猫' });
+
+    const vision = await makeService({
+      reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
+      reply: '0 = 眯眼猫\n1 = 挥手',
+    });
+    const result = await vision.recognize(GUILD);
+    expect(result).toEqual({ total: 2, renamed: 2, kept: 0, usedModel: true });
+
+    // 列表按入库时间倒序、同时间按名字，这里只关心名字集合
+    const list = await vision.list(GUILD);
+    expect(list.map((entry) => entry.name).sort()).toEqual(['挥手', '眯眼猫'].sort());
+    const named = list.find((entry) => entry.description === '会眨眼的猫');
+    expect(named).toMatchObject({
+      name: '眯眼猫',
+      sourceKind: 'emoji',
+      sourceUrl: 'https://cdn.discordapp.com/emojis/123456789012345678.png',
+      createdBy: '表情导入',
+    });
+  });
+
+  it('模型没给名字时一张也不改，回包说明没用上模型', async () => {
+    const plain = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: true },
+    ];
+    await plain.importEmojis(GUILD, 200, '表情导入');
+
+    const result = await plain.recognize(GUILD);
+    expect(result).toEqual({ total: 2, renamed: 0, kept: 2, usedModel: false });
+    expect((await plain.list(GUILD)).map((entry) => entry.name)).toEqual(['blobcat', 'wave']);
+    await expect(plain.recognize('')).rejects.toThrow('服务器 ID 不能为空。');
+  });
+
+  it('模型给的名字跟自己一样时保持原样，不会变成「名字 2」', async () => {
+    const plain = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: false },
+    ];
+    await plain.importEmojis(GUILD, 200, '表情导入');
+
+    // 模型把名字起得跟现在的名字一样：自己不算撞名，名字不该被补成「blobcat 2」
+    const vision = await makeService({
+      reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
+      reply: '0 = blobcat\n1 = wave',
+    });
+    const result = await vision.recognize(GUILD);
+    expect(result).toEqual({ total: 2, renamed: 0, kept: 2, usedModel: true });
+    expect((await vision.list(GUILD)).map((entry) => entry.name)).toEqual(['blobcat', 'wave']);
+  });
+
+  it('同一批里两张被起成同一个名字时后一张补号', async () => {
+    const plain = await makeService();
+    emojis = [
+      { id: '123456789012345678', name: 'blobcat', animated: false },
+      { id: '223456789012345678', name: 'wave', animated: false },
+    ];
+    await plain.importEmojis(GUILD, 200, '表情导入');
+
+    const vision = await makeService({
+      reactionModel: { provider: 'test' as ProviderId, model: 'vision-1' },
+      reply: '0 = 猫\n1 = 猫',
+    });
+    const result = await vision.recognize(GUILD);
+    expect(result).toEqual({ total: 2, renamed: 2, kept: 0, usedModel: true });
+    expect((await vision.list(GUILD)).map((entry) => entry.name)).toEqual(['猫', '猫 2']);
+  });
+});
+
 describe('§105 表情库：后台管理', () => {
   it('改名去空白并按上限裁、空名字报错、删除幂等报错', async () => {
     const stickers = await makeService();

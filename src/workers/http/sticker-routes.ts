@@ -107,6 +107,20 @@ export function registerStickerRoutes(app: Hono, stickers: StickerAdminPort | un
     }
   });
 
+  // 重新识图命名：给库里已有的表情（尤其是早期用表情原名入库的那批）补描述性名字
+  app.post('/api/stickers/recognize', async (c) => {
+    if (stickers === undefined) return unavailable(c);
+    const body = await readBody(c);
+    const guildId = readGuildId(c, body);
+    if (guildId === '') return badRequest(c);
+    try {
+      const result = await stickers.recognize(guildId);
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
   // 原图：后台用 <img src> 直接指向这里；data 只在库里是 base64，出站转回字节。
   app.get('/api/stickers/:id/file', async (c) => {
     if (stickers === undefined) return unavailable(c);

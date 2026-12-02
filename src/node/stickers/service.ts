@@ -44,6 +44,7 @@ import type {
   StickerInput,
   StickerOutcome,
   StickerPort,
+  StickerRenameResult,
   StickerSource,
   StickerSourceKind,
 } from '../../core/stickers/types';
@@ -284,16 +285,23 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     return names;
   }
 
-  /** 重名会让模型和后台都分不清，入库前补一个序号 */
-  async function uniqueName(guildId: string, base: string): Promise<string> {
+  /**
+   * 重名会让模型和后台都分不清，入库前补一个序号。
+   * exceptId 用于改名：自己占着旧名字不算撞，否则每张都会变成「名字 2」。
+   */
+  async function uniqueNameExcept(guildId: string, base: string, exceptId: string): Promise<string> {
     const wanted = clampStickerName(base) || '表情';
     let candidate = wanted;
     for (let index = 2; index <= 20; index += 1) {
       const existing = await store.findByName(guildId, candidate);
-      if (existing === null) return candidate;
+      if (existing === null || existing.id === exceptId) return candidate;
       candidate = clampStickerName(wanted + ' ' + String(index));
     }
     return clampStickerName(wanted + ' ' + String(Date.now() % 1000));
+  }
+
+  async function uniqueName(guildId: string, base: string): Promise<string> {
+    return uniqueNameExcept(guildId, base, '');
   }
 
   async function grab(guildId: string, source: StickerSource): Promise<StickerOutcome> {
@@ -556,6 +564,59 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     );
     return { imported, skipped, full, remaining: full ? pending.length - index : 0, total: after };
   }
+
+  /**
+   * 库里已有的表情重新认一遍名字：给早期「用表情原名入库」的那批补上描述性名字。
+   * 只改 name，备注、来源、使用次数都不动；模型没给名字的那张保持原样。
+   * 按 STICKER_NAMING_BATCH 分批看图——一次几百张既慢又容易对错号。
+   */
+  async function recognize(guildId: string): Promise<StickerRenameResult> {
+    if (guildId.trim() === '') throw new Error('服务器 ID 不能为空。');
+    const entries = await store.list(guildId);
+    let renamed = 0;
+    let kept = 0;
+    let usedModel = false;
+    for (let start = 0; start < entries.length; start += STICKER_NAMING_BATCH) {
+      const slice = entries.slice(start, start + STICKER_NAMING_BATCH);
+      const items: Array<{ entry: StickerEntry; data: Uint8Array }> = [];
+      for (const entry of slice) {
+        const found = await store.findData(guildId, entry.id);
+        if (found === null) continue;
+        items.push({ entry, data: bytesOfBase64(found.data) });
+      }
+      if (items.length === 0) continue;
+      const described = await nameWithVision(
+        items.map((item) => ({ mediaType: item.entry.mediaType, data: item.data })),
+      );
+      if (described.size > 0) usedModel = true;
+      for (let offset = 0; offset < items.length; offset += 1) {
+        const item = items[offset];
+        const proposed = described.get(offset);
+        if (proposed === undefined) {
+          kept += 1;
+          continue;
+        }
+        const name = await uniqueNameExcept(guildId, proposed, item.entry.id);
+        if (name === item.entry.name) {
+          kept += 1;
+          continue;
+        }
+        try {
+          await store.rename(guildId, item.entry.id, { name, description: item.entry.description });
+          renamed += 1;
+        } catch (error) {
+          console.warn('[stickers] 重新识图改名失败：' + describeError(error));
+          kept += 1;
+        }
+      }
+    }
+    console.info(
+      '[stickers] 重新识图完成 guild=' + guildId + ' total=' + String(entries.length) +
+        ' renamed=' + String(renamed) + ' kept=' + String(kept) + ' model=' + String(usedModel),
+    );
+    return { total: entries.length, renamed, kept, usedModel };
+  }
+
   async function send(guildId: string, query: string): Promise<StickerOutcome> {
     if (guildId.trim() === '') return { ok: false, message: '这个功能要在服务器里用。' };
     const wanted = query.trim().slice(0, 60);
@@ -626,5 +687,6 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
 
     importUrls,
     importEmojis,
+    recognize,
   };
 }

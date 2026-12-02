@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 41 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 42 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6883,6 +6883,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §107 | `sticker-library-2` | 2026-12-03 | 表情库批量导入 |
 | §108 | `sticker-library-3` | 2026-12-03 | 一键导入本服表情 |
 | §108 | `sticker-library-4` | 2026-12-03 | 导入表情改为识图命名 |
+| §109 | `sticker-library-5` | 2026-12-03 | 已有表情重新识图 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7357,7 +7358,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ## 108. 一键导入本服表情（sticker-library-3 / sticker-library-4，2026-12-03）
 
-§107 的批量导入仍然要人一条条复制 CDN 链接。这一版在后台加一个按钮：直接把这个服务器已有的自定义表情全部搬进表情库，命名最初是「直接用表情名」，`sticker-library-4` 起改成同样走识图（见 §108.8）。链接导入原样保留——表情清单只能读 bot 已经在的服务器，不在的服还得把 bot 拉进去或继续粘链接。
+§107 的批量导入仍然要人一条条复制 CDN 链接。这一版在后台加一个按钮：直接把这个服务器已有的自定义表情全部搬进表情库，命名最初是「直接用表情名」，`sticker-library-4` 起改成同样走识图（见 §108.8）。已经入库的表情怎么重新认一遍见 §109。链接导入原样保留——表情清单只能读 bot 已经在的服务器，不在的服还得把 bot 拉进去或继续粘链接。
 
 ### 108.1 需求与边界
 
@@ -7412,3 +7413,48 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 测试：`test/node.stickers.test.ts` 的 §108 从三例变四例——「没配表情模型时名字回落表情名」（断言 `modelLookups > 0`，不再是 0）、「配了表情模型就用识图起的名字」（stub 的 `providers.test.chat` 回 `0 = 眯眼猫` 与 `1 = 挥手` 两行，断言入库名是模型给的），后两例（数量截断、同名补号）不变。
 - 验证：主配置 114 files / 2059 passed；Node 19 files / 226 passed + 2 skipped；门牌 `sticker-library-4`；无新迁移，总数仍 56。
 - 回滚：只把 `useVision` 改回 `false`（等同 `sticker-library-3`），无迁移、无数据变化。
+## 109. 已有表情重新识图（sticker-library-5，2026-12-03）
+
+`sticker-library-4` 只让**新导入**的表情走识图；之前按表情原名入库的那批（比如 `blobcat`、`wave`）名字还是原样，用户要「已经导入的可以重新认」。这一版在后台加一个按钮：把当前服务器库里的表情整批重新认一遍名字。
+
+### 109.1 需求与边界
+
+- 入口：后台「表情」页「表情库」分区的「重新识图命名」卡片，一个按钮，作用对象是当前填的服务器 ID。
+- 只改 `name`：备注（`description`）、来源类型/地址、字节、sha256、抓取人、使用次数全部不动。
+- 模型没给名字的那张保持原样；整批都没拿到名字时回包带 `usedModel: false`，前端照实说「没能从表情模型拿到名字」，不谎报成功。
+- 不做单张按钮：单张改名字后台本来就能手改（`PATCH /api/stickers/:id`），这里只补批量那一步。
+
+### 109.2 契约
+
+- `src/core/stickers/types.ts`：新增 `StickerRenameResult = { total, renamed, kept, usedModel }`（`total` 这次看了几张、`renamed` 换了几张、`kept` 没动、`usedModel` 模型这次到底给没给名字）；`StickerAdminPort` 加 `recognize(guildId): Promise<StickerRenameResult>`。
+- 路由：`POST /api/stickers/recognize`，body `{ guildId }`，回 `{ ok: true, total, renamed, kept, usedModel }`；未装配整组 501 `STICKERS_UNAVAILABLE`，`guildId` 空 400 `BAD_REQUEST`，其余 500 `STICKERS_FAILED`（`failure()` 沿用 §105 的口径）。
+
+### 109.3 实现
+
+- `src/node/stickers/service.ts`：`recognize(guildId)` 按 `STICKER_NAMING_BATCH = 6` 分批——`store.list` 拿清单（不含 `data`）→ 每张 `store.findData` 取 base64 解成字节 → `nameWithVision` → 命中就 `store.rename` 写回，没命中或名字没变就记 `kept`。日志 `[stickers] 重新识图完成 guild=… total=… renamed=… kept=… model=…`。
+- 撞名：`uniqueName` 拆出 `uniqueNameExcept(guildId, base, exceptId)`，改名时把自己排除在外——否则模型给出跟现在一样的名字会被当成撞车补成「名字 2」；`uniqueName` 现在只是 `uniqueNameExcept(..., '')`。
+- `src/workers/http/sticker-routes.ts`：`POST /api/stickers/recognize` 注册在 `GET /api/stickers/:id/file` 之前。
+- 后台：`web/src/api.ts` 加 `recognizeStickers(guildId)` 与 `StickerRenameResult`；`web/src/pages/ReactionPage.tsx` 在「导入本服表情」卡片后面加「重新识图命名」卡片（说明、摘要、错误、按钮与「认图中…」），只有 `renamed > 0` 才重拉列表。
+
+### 109.4 规则
+
+- 重新识图**不挑来源**：附件、贴图、表情、链接进来的都会重认。想保留手写名字的那张，重认后再改回来即可。
+- 重新识图不判重、不改字节、不占新名额——它只改名字，所以库满（1000 张）时照样可用。
+- 识图额度：每 6 张一次请求，100 张约 17 次；几百张时按钮会转很久，属于预期。
+- 模型没配、key 不可用、输出解析不出名字都只降级不改名，不会让请求失败。
+
+### 109.5 后台与路由
+
+- 表情库路由共七条：§105.6 四条 + §107.5 `import` + §108.5 `import-emojis` + 这条 `recognize`。
+- 页面不新增 CSS、不加依赖；501 只在卡片内报错。
+
+### 109.6 验证
+
+- 定向：`test/node.stickers.test.ts` 16 passed（§109 四例：早期表情原名入库后重新识图补名字且备注与来源不动、模型没给名字时一张不改并回 `usedModel: false`、模型给的名字跟自己一样时保持原样、同批两张被起成同名时后一张补号）；`test/admin.crud.test.ts` 39 passed（路由清单加 `POST /api/stickers/recognize`）；`test/gateway.node.test.ts` 7 passed（门牌 `sticker-library-5`）。
+- 全量：主配置 114 files / 2059 passed；Node 配置 19 files / 230 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`npm run build:web` 产出 `dist/web/assets/index-Co04FaaM.js` 584.08 kB（gzip 158.60）与 `index-DGvGmigt.css` 31.83 kB。
+- 无新迁移，总数仍 56；门牌 `sticker-library-5`。
+
+### 109.7 回滚
+
+- 退回 `sticker-library-4`：后台少一张卡片、`POST /api/stickers/recognize` 404；库里已有的名字与数据不变（这一版不改表）。
+- 已经改过的名字不会因为回滚而恢复——回滚只停掉按钮，历史名字要手改。

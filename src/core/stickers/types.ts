@@ -135,6 +135,18 @@ export interface StickerImportResult {
   total: number;
 }
 
+/** 给库里已有表情重新认一遍名字的结果 */
+export interface StickerRenameResult {
+  /** 这次看了几张 */
+  total: number;
+  /** 名字换成了模型给的名字 */
+  renamed: number;
+  /** 模型没给名字（或给的名字跟现在一样），原样不动 */
+  kept: number;
+  /** 表情模型这次真的给了名字；为 false 时通常是没配模型或调用失败 */
+  usedModel: boolean;
+}
+
 /** 后台管理端口：列表、改名、删除、取原图、批量导入 */
 export interface StickerAdminPort {
   list(guildId: string): Promise<StickerEntry[]>;
@@ -145,4 +157,6 @@ export interface StickerAdminPort {
   importUrls(guildId: string, urls: readonly string[], createdBy: string): Promise<StickerImportResult>;
   /** 把本服自定义表情一次搬进库；limit 夹在 1..STICKER_EMOJI_IMPORT_MAX，命名同抓取（识图，失败回落表情名） */
   importEmojis(guildId: string, limit: number, createdBy: string): Promise<StickerImportResult>;
+  /** 库里已有的表情重新识图命名：补上早期用表情原名入库的那批，只改名字 */
+  recognize(guildId: string): Promise<StickerRenameResult>;
 }

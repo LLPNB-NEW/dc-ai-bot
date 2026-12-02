@@ -1342,6 +1342,7 @@ describe('admin route table', () => {
       'GET /api/stickers',
       'POST /api/stickers/import',
       'POST /api/stickers/import-emojis',
+      'POST /api/stickers/recognize',
       'GET /api/stickers/:id/file',
       'PATCH /api/stickers/:id',
       'DELETE /api/stickers/:id',

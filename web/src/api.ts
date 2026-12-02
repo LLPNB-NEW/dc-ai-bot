@@ -1118,6 +1118,28 @@ export async function importServerEmojis(guildId: string, limit: number): Promis
   return toStickerImportResult(result, '导入本服表情失败：服务器返回的数据不完整');
 }
 
+/** 重新识图命名的回包：看了几张、改了几张、几张没动，以及模型这次到底有没有给名字。 */
+export interface StickerRenameResult {
+  ok: true;
+  total: number;
+  renamed: number;
+  kept: number;
+  usedModel: boolean;
+}
+
+/** POST /api/stickers/recognize：给库里已有的表情重新认一遍名字（每 6 张一批）。 */
+export async function recognizeStickers(guildId: string): Promise<StickerRenameResult> {
+  const result = await request<unknown>('POST', '/api/stickers/recognize', { guildId: guildId.trim() });
+  const source = toRecord(result);
+  return {
+    ok: true,
+    total: toCount(source.total),
+    renamed: toCount(source.renamed),
+    kept: toCount(source.kept),
+    usedModel: source.usedModel === true,
+  };
+}
+
 // §25.2/§25.3 后台手动改摘要：字段与后端 ConversationSummary 逐字对齐（web 侧本地定义，不跨 web 根 import）。
 export interface ConversationSummary {
   guildId: string;

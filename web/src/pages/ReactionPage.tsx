@@ -33,6 +33,7 @@ import {
   listTemplateVars,
   normalizeScopeId,
   parseStickerUrlText,
+  recognizeStickers,
   renameSticker,
   saveBodyEmojiGuide,
   saveEmojiAlias,
@@ -279,6 +280,9 @@ export default function ReactionPage() {
   const [stickerEmojiImporting, setStickerEmojiImporting] = useState(false);
   const [stickerEmojiSummary, setStickerEmojiSummary] = useState('');
   const [stickerEmojiError, setStickerEmojiError] = useState('');
+  const [stickerRecognizing, setStickerRecognizing] = useState(false);
+  const [stickerRecognizeSummary, setStickerRecognizeSummary] = useState('');
+  const [stickerRecognizeError, setStickerRecognizeError] = useState('');
 
   useEffect(() => {
     void load();
@@ -590,6 +594,37 @@ export default function ReactionPage() {
       setStickerEmojiError(describeStickerImportError(err));
     } finally {
       setStickerEmojiImporting(false);
+    }
+  }
+
+  // 已有表情重新识图：早期用表情原名入库的那批，点一下让模型重新起名。
+  async function recognizeStickerNames(): Promise<void> {
+    if (stickerRecognizing) return;
+    const target = guildId.trim();
+    if (target === '') return;
+    setStickerRecognizeSummary('');
+    setStickerRecognizeError('');
+    setStickerRecognizing(true);
+    try {
+      const result = await recognizeStickers(target);
+      if (result.total === 0) {
+        setStickerRecognizeSummary('库里还没有表情。');
+      } else if (!result.usedModel) {
+        setStickerRecognizeSummary(
+          '没能从表情模型拿到名字（没配模型或这次调用失败），' + String(result.total) + ' 张都没动。',
+        );
+      } else {
+        setStickerRecognizeSummary(
+          '看了 ' + String(result.total) + ' 张：' + String(result.renamed) + ' 张换了新名字，' +
+            String(result.kept) + ' 张没动。',
+        );
+      }
+      // 只有真的改了名字才刷新列表。
+      if (result.renamed > 0) await loadStickers(target);
+    } catch (err) {
+      setStickerRecognizeError(describeStickerImportError(err));
+    } finally {
+      setStickerRecognizing(false);
     }
   }
 
@@ -1368,6 +1403,24 @@ export default function ReactionPage() {
               onClick={() => void importGuildEmojis()}
             >
               {stickerEmojiImporting ? '导入中…' : '导入'}
+            </button>
+          </div>
+        </div>
+        <div className="card">
+          <h3>重新识图命名</h3>
+          <p className="hint">
+            给库里已有的表情重新认一遍名字：默认名字全是表情原名，多半是导入时没配表情模型。只改名字，备注和来源不动；每 6 张一批，张数越多越慢。
+          </p>
+          {stickerRecognizeSummary === '' ? null : <p className="ok">{stickerRecognizeSummary}</p>}
+          {stickerRecognizeError === '' ? null : <p className="error">{stickerRecognizeError}</p>}
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={stickerRecognizing || guildId.trim() === ''}
+              onClick={() => void recognizeStickerNames()}
+            >
+              {stickerRecognizing ? '认图中…' : '重新识图'}
             </button>
           </div>
         </div>
