@@ -7066,7 +7066,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 ### 102.8 验证
 
 - 定向：`test/node.role-claims.test.ts` 18 passed（配置 CRUD、门槛与名额文案、领取/退还、退还释放名额、期限、两人抢最后一名只放行一个、记录列表、跨服隔离）；`test/node.migrate.test.ts` 26 passed（52 个迁移执行、第二次全 skipped）；`test/achievements.panel.test.ts` 12 passed（默认按钮含 `claim` 且折成两行、下拉门槛/名额文案、空态、25 项截断、custom_id 往返、`publishClaimPanel` 请求形状）；`test/discord.handler.test.ts` 25 passed（面板领取按钮、公共消息下拉另开 ephemeral 详情、领取成功/退还失败文案、未接端口与空态）；`test/admin.crud.test.ts` 39 passed（路由清单含七条领取路由）。
-- 全量：主配置 112 files / 2039 passed；Node 配置 18 files / 211 passed + 2 skipped；`typecheck`、`typecheck:web` 均 exit 0；`privacy:scan` 0 命中。
+- 全量：主配置 112 files / 2039 passed；Node 配置 18 files / 211 passed + 2 skipped；`typecheck`、`typecheck:web` 均 exit 0；`privacy:scan` 扫描 365 个文件 0 命中。
 - 构建：`npm run build:web` 通过（产物名见 §99 的发布清单）。
 - 真实 Discord 的「发布常驻消息 → 选身份组 → 领取 → 退还」不在自动化范围内，部署后要用普通账号各点一次；自动化只覆盖处理器、视图构造与 store/service 语义。
 
