@@ -7642,6 +7642,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 贴图是附件，不是正文里的 `:名字:`；两者互不影响。
 - 模型给出的名字必须与清单里的名字一致（`store.search` 精确 → LIKE → id 前缀），找不到就保持不贴，不做随机兜底——避免听错名字后贴错图。
 - 表情是否跨服仍由 §110 的 `is_global` 决定。
+- 线上预设的「表情库」段已按新写法补一句（`global` 与频道层各 56 段，该段 489→559 字）；改前状态备份在服务器用户主目录的 `prompts-backup-sticker-library-10.json`（权限 600），退回方式是按 scope/scopeId 整组 PUT `/api/prompts`。
 
 ### 113.5 验证
 - `test/stickers.core.test.ts` 新增 5 例：同行/独占一行都剥、只认第一个名字、未闭合不炸、超长名字按 40 裁、前缀常量；该文件 11 passed。
