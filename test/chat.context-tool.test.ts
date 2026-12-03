@@ -368,6 +368,11 @@ describe('§105 表情库工具：抓图与贴图都交给模型自己决定', (
       query: 'cat',
     });
     expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'list' }))])).toEqual({ action: 'list' });
+    // 只给 query 不给 action：按贴图处理，否则模型少写一个字段就静默什么都不做
+    expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ query: ' cat ' }))])).toEqual({
+      action: 'send',
+      query: 'cat',
+    });
     expect(stickerActionOf([call(STICKER_TOOL_NAME, JSON.stringify({ action: 'delete' }))])).toBeNull();
     expect(stickerActionOf([call(STICKER_TOOL_NAME, '{"action":')])).toBeNull();
     expect(stickerActionOf([call(MUSIC_TOOL_NAME, JSON.stringify({ action: 'grab' }))])).toBeNull();

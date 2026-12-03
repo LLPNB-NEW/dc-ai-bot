@@ -6813,7 +6813,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ## 99. 门牌索引与发布清单（文档梳理，不换门牌，2026-12-02）
 
-这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，落地时 `GATEWAY_BUILD` 保持 `music-store-1` 不动（随后依次换成 `music-rooms-1`、`music-clear-1` / `music-clear-2`、`role-claims-1` … `role-claims-5`、`sticker-library-1` … `sticker-library-7`，现版见 §111）。
+这一节讲门牌本身：它是什么、什么时候换、换的时候哪几处必须一起动、历史门牌各自对应哪一节，以及已知的几处对不上。§70 起每个新节的头都带门牌，但没有任何一处把「门牌 ↔ 节 ↔ 要同步的文件」放在一起，回滚时只能一页页翻。这一版只加文档，落地时 `GATEWAY_BUILD` 保持 `music-store-1` 不动（随后依次换成 `music-rooms-1`、`music-clear-1` / `music-clear-2`、`role-claims-1` … `role-claims-5`、`sticker-library-1` … `sticker-library-7`，现版见 §112）。
 
 ### 99.1 门牌是什么，什么时候换
 
@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 45 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 46 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6887,6 +6887,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §109 | `sticker-library-6` | 2026-12-03 | 重新识图改为游标分页 |
 | §110 | `sticker-library-7` | 2026-12-03 | 表情可全服共享 |
 | §111 | `sticker-library-8` | 2026-12-03 | 表情库多选批量 |
+| §112 | `sticker-library-9` | 2026-12-03 | 按场景自己贴表情 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7479,7 +7480,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 验证：`test/node.stickers.test.ts` 17 passed（新增分页一例：5 张按每页 2 张连调 3 次，`processed` 为 2+2+1，`nextCursor` 最后为空串，模型恰被问 3 次）；`npm run typecheck` / `typecheck:web` exit 0；全量 114 files / 2059 passed 与 Node 19 files / 231 passed + 2 skipped；`npm run privacy:scan` 378 文件 0 命中。回滚 = `docker tag dc-ai-bot-bot:sticker-library-5 latest && docker compose up -d bot`：旧接口只收 `{ guildId }`，新版页面带着 `cursor`/`limit` 调它会回 200 并一次跑完整库——524 会回来，但数据不会写坏。
 
-## 110. 表情库：全服共享（sticker-library-7，2026-12-03，多选批量见 §111）
+## 110. 表情库：全服共享（sticker-library-7，2026-12-03，多选批量见 §111，按场景贴表情见 §112）
 
 表情库最初是「一个服务器一个库」：`sticker_library.guild_id` 记归属，所有查询都只看本服。用户问「怎么让表情包在所有服务器上用」——这一版给每条表情加一个「所有服务器可用」开关，勾上的那张在任何服务器都能贴。
 
@@ -7582,3 +7583,37 @@ grep -n '^## ' docs/architecture.md | tail -5
 ### 111.6 回滚
 
 - 退回 `sticker-library-7`：旧构建没有 `/api/stickers/bulk`（404），后台批量按钮会报错；数据模型没变，已改的范围与已删的表情不会回来。
+
+## 112. 表情库：按场景自己贴表情（sticker-library-9，2026-12-03）
+
+### 112.1 需求与边界
+- 用户问「为啥不发表情」：正文里的 `:名字:` 只能用**当前服务器自己的**自定义表情。实测两个服——「LLP超级王霸」有 85 个自定义表情、bot 有「管理表情」权限；「LLP和他朋友的日常」Discord 返回 0 个，bot 在那边也没有该权限。所以正文表情在第二个服根本没得插。
+- 定下的做法：不改正文表情，也不往别的服传表情；让模型**按场景从表情库里挑一张**，以附件形式贴出来。表情库的图跨服共享（§110），因此在任何服务器都能贴。
+- 触发仍由模型自己判断：聊天里情绪明显、或在回应一张图/一句话适合配图时调 `send`；不点名也能贴。没点名时随机挑一张，但**有名字却找不到就不随机**——避免模型把名字听错后贴错图。
+- 边界：一轮最多一张（工具单次调用只回一张图）；不像正文表情那样一次能插多个。
+
+### 112.2 契约
+- 没有新路由、没有新迁移、没有新字段。
+- `StickerPort.execute(guildId, { action: 'send', query: '' })` 的语义变了：`sticker-library-8` 及以前回「要贴哪张表情？说个名字。」；本版起从本服可见的表情里随机贴一张（库空则回「库里还没有表情，管理员可以先回复一张图说「抓表情」。」）。
+- `stickerActionOf` 认「只给 `query` 不给 `action`」的调用：`action` 缺省或空串一律按 `send` 处理；其它未知 `action` 仍返回 `null`（当作没调工具）。
+- `stickers` 工具里 `query` 的说明改为「send 时的表情名字（库里显示的那个，按场景挑语义相符的）；留空就随机挑一张；grab/list 可留空」。
+
+### 112.3 实现
+- `src/node/stickers/service.ts` 的 `send`：`query.trim()` 为空时 `store.list(guildId)` 取可见表情（本服 + 全局），空库回可读提示；非空才走 `store.search`，找不到仍回「库里没有叫「X」的表情。」。随机用 `Math.floor(Math.random() * entries.length)`；之后的 `findData`、`bumpSent`、`[stickers] 已贴出 …` 日志与 `image` 回包不变。
+- `src/core/chat/context-tool.ts` 的 `stickerActionOf`：先读原始 `action`，空串替换成 `'send'` 再校验枚举；顺带补上 query 说明。
+- 对话层不用改：`StickerOutcome.image` 早就会转成 `TurnResult.image`（附件），正文为空时还会走「系统已执行表情库操作」的补交付。
+
+### 112.4 规则
+- 模型决定贴不贴，代码不按关键词强插；「发表情」这类指令即使没点名，也应该调 `send`（query 留空）。
+- 贴图是附件，不是正文里的 `:名字:`；两者互不影响，正文表情仍只受当前服务器自定义表情数量限制。
+- 表情是否跨服由 §110 的 `is_global` 决定，与本节无关。
+- 线上预设的「表情库」段需要补两句（场景贴图、没点名时 `action=send` + `query` 留空），否则模型仍可能只在「贴 xxx」时才调工具。
+
+### 112.5 验证
+- `test/node.stickers.test.ts` 新增「没点名就随机贴一张，库里空时说清楚」：空库报文、`grab` 后 `send` 无 query 回「贴了「cat」。」、`mime` 为 `image/png`、字节等于原图；该文件 23 passed。
+- `test/chat.context-tool.test.ts` 补「只给 query」的解析用例；该文件 32 passed。
+- 全量：Workers 114 文件 / 2059 passed；Node 19 文件 / 237 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`build:web` 产物 `dist/web/assets/index-DgIRg6cw.js`；`privacy:scan` 379 文件 0 命中。
+- 门牌 `sticker-library-9`：`src/workers/gateway/engine.ts:155`、`test/gateway.node.test.ts:229`。
+
+### 112.6 回滚
+- 退回 `sticker-library-8`：空 query 的 `send` 重新变成「要贴哪张表情？说个名字。」，只给 query 不给 action 的调用被忽略；数据无变化，不需要回滚迁移。

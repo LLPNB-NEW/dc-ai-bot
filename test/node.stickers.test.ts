@@ -212,6 +212,21 @@ describe('§105 表情库：抓取与贴图', () => {
     expect(missing).toEqual({ ok: false, message: '库里没有叫「nope」的表情。' });
   });
 
+  it('没点名就随机贴一张，库里空时说清楚', async () => {
+    const stickers = await makeService();
+    expect(await stickers.execute(GUILD, { action: 'send' }, source())).toEqual({
+      ok: false,
+      message: '库里还没有表情，管理员可以先回复一张图说「抓表情」。',
+    });
+
+    await stickers.execute(GUILD, { action: 'grab' }, source());
+    const sent = await stickers.execute(GUILD, { action: 'send' }, source());
+    expect(sent.ok).toBe(true);
+    expect(sent.message).toBe('贴了「cat」。');
+    expect(sent.image?.mime).toBe('image/png');
+    expect(Array.from(sent.image?.data ?? [])).toEqual(PNG);
+  });
+
   it('非管理员不能往库里加；消息没了与没有图各自说清楚', async () => {
     const stickers = await makeService();
     admin = false;

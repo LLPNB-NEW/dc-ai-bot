@@ -411,7 +411,10 @@ export function stickerToolDefinition(description: string): ChatTool {
             enum: ['grab', 'send', 'list'],
             description: 'grab 把被回复消息里的图/贴图/表情/图片链接抓进库；send 把库里的一张当附件贴出来；list 看库里有什么',
           },
-          query: { type: 'string', description: 'send 时的表情名字（库里显示的那个）；grab/list 可留空' },
+          query: {
+            type: 'string',
+            description: 'send 时的表情名字（库里显示的那个，按场景挑语义相符的）；留空就随机挑一张；grab/list 可留空',
+          },
         },
         required: ['action'],
       },
@@ -431,7 +434,9 @@ export function stickerActionOf(calls: readonly ChatToolCall[]): StickerAction |
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
-  const action = readActionField(record, 'action') as StickerActionKind;
+  // 模型有时只给 query 不给 action：这种按贴图处理（贴图没有副作用），其余未知 action 照旧当没调过。
+  const raw = readActionField(record, 'action');
+  const action = (raw === '' ? 'send' : raw) as StickerActionKind;
   if (!STICKER_ACTIONS.includes(action)) return null;
   const query = readActionField(record, 'query');
   const result: StickerAction = { action };

@@ -649,12 +649,19 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
   async function send(guildId: string, query: string): Promise<StickerOutcome> {
     if (guildId.trim() === '') return { ok: false, message: '这个功能要在服务器里用。' };
     const wanted = query.trim().slice(0, 60);
-    if (wanted === '') return { ok: false, message: '要贴哪张表情？说个名字。' };
-    const matches = await store.search(guildId, wanted);
-    if (matches.length === 0) {
-      return { ok: false, message: '库里没有叫「' + wanted + '」的表情。' };
+    // 没点名就随机挑一张：模型按场景自己决定了要贴，但说不出具体名字时也得贴得出来。
+    let entry: StickerEntry | null = null;
+    if (wanted === '') {
+      const entries = await store.list(guildId);
+      if (entries.length === 0) return { ok: false, message: '库里还没有表情，管理员可以先回复一张图说「抓表情」。' };
+      entry = entries[Math.floor(Math.random() * entries.length)];
+    } else {
+      const matches = await store.search(guildId, wanted);
+      if (matches.length === 0) {
+        return { ok: false, message: '库里没有叫「' + wanted + '」的表情。' };
+      }
+      entry = matches[0];
     }
-    const entry = matches[0];
     const found = await store.findData(guildId, entry.id);
     if (found === null) return { ok: false, message: '那张表情刚刚被删了。' };
     try {

@@ -32,6 +32,7 @@
 | ~~P23~~ | ~~重新识图切成游标分页~~ **已完成**（`sticker-library-6`）：`sticker-library-5` 上线后实测点「重新识图」两分钟内回 HTTP 524（那个服 85 张，一批 6 张要十几批识图，整库塞在一个 HTTP 请求里超过反代 100 秒上限）。这一版把 `POST /api/stickers/recognize` 改成游标分页：服务端一次只认 6 张（收 `cursor`/`limit`，上限 24，缺省或 0 按默认）并回 `nextCursor`，后台页面 `for(;;)` 循环调用、显示「已处理 x/y 张」，每个请求都在几秒内返回；取页按 id 升序（改名会动 name 排序）；无新迁移，总数仍 56 | `docs/architecture.md` §109.8；`test/node.stickers.test.ts` 17 例 | — | — |
 | ~~P24~~ | ~~表情可全服共享~~ **已完成**（`sticker-library-7`）：每条表情自带「所有服务器可用」开关，默认只本服；标成全局的那张在任何服务器都能贴、能改名、能删除，收回后别的服立刻看不到；额度与重新识图只算本服名下的行，判重也按可见范围（隔壁服已有全局同图就不再存一份）；新增 `POST /api/stickers/:id/scope` 与两条导入路由的可选 `global`；迁移 `0057_sticker_scope.sql`，总数 57 | `docs/architecture.md` §110；`test/node.stickers.test.ts` 20 例 | — | — |
 | ~~P25~~ | ~~表情库多选与批量~~ **已完成**（`sticker-library-8`）：后台表情库每张一个复选框，工具条可全选、一次改共享范围、一次删除；服务端逐张落库并回执 `done / missing / failed`，含全局表情的删除会先提醒其它服务器也会失去它们；新增 `POST /api/stickers/bulk` | `docs/architecture.md` §111；`test/node.stickers.test.ts` 22 例 | — | — |
+| ~~P26~~ | ~~按场景自己贴表情~~ **已完成**（`sticker-library-9`）：聊天里模型可以自己决定贴一张库里的表情（不用点名），名字留空就随机挑一张；只给 `query` 不给 `action` 的调用也按贴图处理；没有新迁移 | `docs/architecture.md` §112；`test/node.stickers.test.ts` 23 例 | — |
 | ~~P22~~ | ~~已有表情重新识图~~ **已完成**（`sticker-library-5`）：后台「表情库」多一张「重新识图命名」卡片，把当前服务器库里已有的表情整批重认一遍名字，补上早期按表情原名入库的那批；只改名字（备注、来源、使用次数不动），每 6 张一批，模型没给名字就不改名并回 `usedModel: false`，改名时把自己排除在撞名判断外；新增 `POST /api/stickers/recognize`；无新迁移，总数仍 56 | `docs/architecture.md` §109；`test/node.stickers.test.ts` 16 例 | — | — |
 | ~~P14~~ | ~~一个身份组一条常驻消息~~ **已完成**（`role-claims-3`）：频道、消息 id 与标题/正文/页脚从「整服一份」下沉到每条领取配置；后台每条配置各自「发布」，再点就是 PATCH 同一条，消息被删（404）才重发，换频道自动清空消息 id；`/xiaoxue` 面板仍是一张清单加下拉；迁移 `0054_role_claim_messages.sql` 给 `role_claims` 加五列并把旧整服文案铺给每条配置，删除 `role_claim_panels`，总数 54 | `docs/architecture.md` §104；`test/node.role-claims.test.ts` 21 例、`test/achievements.panel.test.ts` 14 例 | — | — |
 | ~~P11~~ | ~~清空待播队列~~ **已完成**（`music-clear-1`）：聊天工具补 `clear` 动作与 `replace` 参数（「清空队列再放这个歌单」一次调用完成），后台「音乐」页加「清空队列」按钮与 `/api/music/clear`；只清待播，当前这首、连接与模式都不动，无迁移；同批把线上预设「点歌」段补上 `clear`/`replace`/`priority`（两层，见 §101.6）；第二轮 `music-clear-2` 发现预设在这套上下文工具模式下不进 `system`，改成聊天层按原话纠正 `stop`/`play`/无调用（§101.7） | `docs/architecture.md` §101；`test/node.music-rooms.test.ts` 5 例、`test/chat.context-tool.test.ts` 30 例、`test/chat.service.test.ts` 兜底 4 例 | — | — |
@@ -48,8 +49,8 @@
 ## 3 核实过、不是待办的
 
 - `src/` 下 **没有** `TODO` / `FIXME` / `XXX` / `HACK`（全仓 grep 0 命中）。
-- 门牌：`GATEWAY_BUILD = 'sticker-library-8'`（`src/workers/gateway/engine.ts:155`）与 `docs/hosting.md:12` 记录一致，无漂移。
-- 测试：`npm run test:all` 两条流水线全绿（Workers 114 文件 / 2059 例；Node 19 文件 / 236 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 57。
+- 门牌：`GATEWAY_BUILD = 'sticker-library-9'`（`src/workers/gateway/engine.ts:155`）与 `docs/hosting.md:12` 记录一致，无漂移。
+- 测试：`npm run test:all` 两条流水线全绿（Workers 114 文件 / 2059 例；Node 19 文件 / 237 例 + 2 skipped），`typecheck`、`typecheck:web`、`privacy:scan` 均通过；迁移总数 57。
 
 ## 附录 A 决策记录（2026-10-22 访谈，已落成）
 
