@@ -7607,7 +7607,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 模型决定贴不贴，代码不按关键词强插；「发表情」这类指令即使没点名，也应该调 `send`（query 留空）。
 - 贴图是附件，不是正文里的 `:名字:`；两者互不影响，正文表情仍只受当前服务器自定义表情数量限制。
 - 表情是否跨服由 §110 的 `is_global` 决定，与本节无关。
-- 线上预设的「表情库」段需要补两句（场景贴图、没点名时 `action=send` + `query` 留空），否则模型仍可能只在「贴 xxx」时才调工具。
+- 线上预设的「表情库」段已补上场景贴图说明（两层各 56 段，该段 372→489 字）；写入前备份在服务器 `/home/llp/prompts-backup-sticker-library-9.json`（权限 600）。
 
 ### 112.5 验证
 - `test/node.stickers.test.ts` 新增「没点名就随机贴一张，库里空时说清楚」：空库报文、`grab` 后 `send` 无 query 回「贴了「cat」。」、`mime` 为 `image/png`、字节等于原图；该文件 23 passed。
