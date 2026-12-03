@@ -126,6 +126,7 @@ import { replyToolsFor } from './reply-tool';
 import { IMAGE_MODEL_NAME, drawPromptOf, drawToolsFor, requestImage } from './image-tool';
 import { audioCallOf, audioToolsFor, executeAudioCall, presetMentionsAudioTool } from './audio-tool';
 import type { StickerAction, StickerOutcome, StickerPort, StickerSource } from '../stickers/types';
+import { STICKER_DIRECTIVE_PREFIX, splitStickerDirective } from '../stickers/sticker';
 import type { AudioCall } from './audio-tool';
 import type { AudioToolPort } from '../voice/audio';
 import type { MusicAction, MusicOutcome, MusicPort } from '../music/port';
@@ -215,6 +216,14 @@ export interface ChatService {
 export const DEFAULT_SUMMARY_EVERY_MESSAGES = 50;
 /** §19.6：错误文本进日志只留前 300 字；正文、口令、完整 Key 一律不入表 */
 const LOG_ERROR_MAX_CHARS = 300;
+
+/**
+ * 流式进度用：先按 §28 的规则剥贴表情指令（未闭合的 `[[` 整段截掉），
+ * 再剥 §113 的 `[[sticker:…]]`——用户永远看不到这两种指令的语法。
+ */
+function visibleReplyText(raw: string): string {
+  return splitStickerDirective(visibleText(raw)).text;
+}
 /**
  * 同一候选模型连续空回的尝试次数上限（首次 + 2 次重试），用完才换下一个候选模型。
  * 空回多半是上游这一次没答上来、不是这把 Key 坏了，所以先原地重试而不是换 Key；
@@ -1360,17 +1369,27 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       }
     }
 
-    // 表情库工具：只有这个服务器读得出清单才下发；读失败就当没配，本轮照旧聊天。
+    // 表情库（§113）：清单两种模式都要给——上下文模式喂 stickers 工具的描述，普通模式喂 system 里的
+    // 【表情库】段。模型看到名字就在正文里写 [[sticker:名字]]，挑图不额外调一次模型。
+    // 读失败就当没配，本轮照旧聊天。
     let stickerDescription = '';
-    if (contextToolMode && deps.stickers !== undefined && deps.stickers.available(ctx.guildId)) {
+    if (deps.stickers !== undefined && deps.stickers.available(ctx.guildId)) {
       try {
         stickerDescription = (await deps.stickers.describe(ctx.guildId)).trim();
       } catch (error) {
         console.warn(
-          '[chat] 读取表情库状态失败，本轮不下发 stickers 工具：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
+          '[chat] 读取表情库状态失败，本轮不下发表情库：' + describeError(error).slice(0, LOG_ERROR_MAX_CHARS),
         );
       }
     }
+    // 空库时 describe 回的是「库里还没有表情…」，那一刻没有名字可抄，这一段整段不出现
+    const stickerSection =
+      stickerDescription === '' || stickerDescription.startsWith('库里还没有表情')
+        ? ''
+        : '\n\n【表情库】\n' +
+          stickerDescription +
+          '\n想贴图就在正文里单独写一行 ' + STICKER_DIRECTIVE_PREFIX + '名字]]，名字照抄上面的清单；' +
+          '一轮最多贴一张，不贴就别写这一行，正文照常说话。';
 
     // 第四层是后台可编辑的「内置默认」，本身也分层 channel > guild > global；
     // 三层都没有才回落到代码里的 DEFAULT_PROMPT（§43）
@@ -1521,6 +1540,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       voiceHint +
       renderEmojiBlock(ctx.customEmojis) +
       bodyEmojiPart +
+      stickerSection +
       renderReactionTargets(ctx.reactionTargets) +
       worldPart +
       presetAfter +
@@ -1599,6 +1619,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           worldBlocks.anBottom,
           // 正文侧的自定义表情清单 + 正文表情规则合成一段：规则为空时整段是空串，会被 composeContextBody 滤掉
           bodyEmojiSection,
+          // 表情库清单与 [[sticker:名字]] 的写法（§113）：空库时是空串，同样被滤掉
+          stickerSection,
           summaryBlock.replace(/^\n+/, ''),
           // 署名行本身就是完整的一行（时刻 + 名字 + 正文），拼描述时只取正文里那一行；
           // 套 <recent>：与上面的 <recall> 分开，模型才不会把旧台词当这一轮的输入
@@ -2039,7 +2061,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
               if (chunk.delta !== '') {
                 await emitProgress(
                   mentionSafe(
-                    stripNoReactionHead(stripStamp(visibleText(stripVoiceDirective(stripWrapperTags(unwrapToolReplyStream(raw))).text))),
+                    stripNoReactionHead(stripStamp(visibleReplyText(stripVoiceDirective(stripWrapperTags(unwrapToolReplyStream(raw))).text))),
                   ),
                 );
               }
@@ -2197,7 +2219,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
                   await emitProgress(
                     mentionSafe(
                       stripNoReactionHead(
-                        stripStamp(visibleText(stripVoiceDirective(stripWrapperTags(unwrapToolReplyStream(raw + extra))).text)),
+                        stripStamp(visibleReplyText(stripVoiceDirective(stripWrapperTags(unwrapToolReplyStream(raw + extra))).text)),
                       ),
                     ),
                   );
@@ -2231,7 +2253,9 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           const { text: directiveStripped, reactions } = splitReactDirectives(unwrappedRaw);
           // 语音指令同样是内部约定：正文与落库都不能留 [[voice]]，只把「要不要念」带出去
           const { text: voiceStripped, wanted: voiceRequested } = stripVoiceDirective(directiveStripped);
-          const text = mentionSafe(stripNoReactionHead(stripStamp(voiceStripped)));
+          // 贴图指令（§113）同样：正文与落库都不能留 [[sticker:…]]，名字带出去给执行侧取图
+          const { text: stickerStripped, name: stickerName } = splitStickerDirective(voiceStripped);
+          const text = mentionSafe(stripNoReactionHead(stripStamp(stickerStripped)));
           const result: TurnResult = {
             text,
             model,
@@ -2244,6 +2268,41 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           // 只有真出现过才挂字段：没写指令的轮次保持原样，既有断言与调用方都不用关心它
           if (voiceRequested) result.voiceRequested = true;
           if (imageResult !== undefined) result.image = imageResult;
+          // 贴图指令（§113）：正文里点了名才去库里取那张，一轮最多一张。
+          // 这一轮已经有图（画图 / stickers 工具的 send）就不再贴；名字不在库里就当没写——
+          // 指令已经从正文剥掉了，用户看不到，也不会为了配图去改正文。
+          if (
+            stickerName !== '' &&
+            imageResult === undefined &&
+            stickerOutcome?.image === undefined &&
+            deps.stickers !== undefined
+          ) {
+            try {
+              const stickerSent = await deps.stickers.execute(
+                ctx.guildId,
+                { action: 'send', query: stickerName },
+                {
+                  userId: ctx.userId,
+                  userName: ctx.userName,
+                  channelId: ctx.channelId,
+                  replyMessageId: '',
+                  messageId: ctx.userDiscordId ?? '',
+                },
+              );
+              if (stickerSent.ok && stickerSent.image !== undefined) {
+                result.image = {
+                  data: stickerSent.image.data,
+                  mime: stickerSent.image.mime,
+                  prompt: stickerSent.image.prompt,
+                };
+                emit('info', 'chat', '表情包 name=' + stickerName.slice(0, 40));
+              } else {
+                emit('warn', 'chat', '贴图指令没找到：' + stickerSent.message.slice(0, LOG_ERROR_MAX_CHARS));
+              }
+            } catch (error) {
+              console.warn('[chat] 贴图指令失败：' + describeError(error));
+            }
+          }
           if (audioResult !== undefined) result.audio = audioResult;
           // 平台只在这一轮有值时才写进消息；迁移前的老轮次不带这两个键，摘要素材也不补平台
           const platformFields: Pick<ChatMessage, 'platform' | 'platformKind'> = {};
@@ -2320,7 +2379,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
           lastError = describeError(error);
           // 流式铁律（§20.5）：已经产出可见文本就停止换 Key，改为把该候选模型计为失败——
           // 否则会把同一条消息从头重写一遍，用户看到文字跳变；这条对空回重试同样成立，一个字都不重写
-          if (stripStamp(visibleText(raw)).trim() !== '') break;
+          if (stripStamp(visibleReplyText(raw)).trim() !== '') break;
           // 空回：停在原地重试同一把 Key；攒满上限才 break 出去换候选模型。
           // 每次重试留一行 warn，线上才回答得了「这句为什么比平时久」
           if (emptyReply) {

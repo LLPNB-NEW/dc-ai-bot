@@ -10,6 +10,8 @@ import {
   isStickerMediaType,
   mediaTypeForUrl,
   normalizeStickerInput,
+  splitStickerDirective,
+  STICKER_DIRECTIVE_PREFIX,
   stickerCdnUrl,
 } from '../src/core/stickers/sticker';
 
@@ -106,5 +108,38 @@ describe('§105 表情库：SSRF 白名单', () => {
     ]) {
       expect(isAllowedStickerUrl(url)).toBe(false);
     }
+  });
+});
+
+describe('§113 贴图指令：模型在正文里点名一张表情', () => {
+  it('同行与独占一行都能剥掉，只取第一个名字', () => {
+    const { text: stripped, name } = splitStickerDirective(
+      '好耶，走啦。[[' + 'sticker:cat]]\n\n第二段也照常说话。',
+    );
+    expect(name).toBe('cat');
+    expect(stripped).toBe('好耶，走啦。\n\n第二段也照常说话。');
+  });
+
+  it('整行只有指令时连空行一起收掉，末尾空白不留', () => {
+    const { text: stripped, name } = splitStickerDirective('走啦\n[[sticker:挥手猫]]  ');
+    expect(name).toBe('挥手猫');
+    expect(stripped).toBe('走啦');
+  });
+
+  it('多个指令只认第一个，正文其余字不动', () => {
+    const { text: stripped, name } = splitStickerDirective('[[sticker:猫]] 中间 [[sticker:狗]]');
+    expect(name).toBe('猫');
+    expect(stripped).toBe('中间');
+  });
+
+  it('没有指令、未闭合、超长名字都不炸', () => {
+    expect(splitStickerDirective('就是普通一句话')).toEqual({ text: '就是普通一句话', name: '' });
+    expect(splitStickerDirective('半截 [[sticker:猫')).toEqual({ text: '半截 [[sticker:猫', name: '' });
+    const long = 'x'.repeat(80);
+    expect(splitStickerDirective('[[sticker:' + long + ']]').name).toHaveLength(40);
+  });
+
+  it('指令前缀与 splitReactDirectives 一样是公开常量', () => {
+    expect(STICKER_DIRECTIVE_PREFIX).toBe('[[sticker:');
   });
 });

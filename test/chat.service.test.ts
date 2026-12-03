@@ -4965,3 +4965,78 @@ describe('§105 表情库工具：聊天里抓图与贴图', () => {
     expect(requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(['context', 'story_reply']);
   });
 });
+
+describe('§113 贴图指令：模型自己在正文里点名表情', () => {
+  it('正文里的 [[sticker:cat]] 被剥掉，库里那张当附件发出', async () => {
+    const calls: string[] = [];
+    const requests: LlmRequest[] = [];
+    const stickers = stickerPort({
+      execute: async (_guildId, action) => {
+        calls.push(action.action + ':' + (action.query ?? ''));
+        return {
+          ok: true,
+          message: '贴了「cat」。',
+          image: { data: Uint8Array.from([7, 8]), mime: 'image/png', prompt: '库表情：cat' },
+        };
+      },
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': streamProvider('openai-compat', ['走啦。\n[[sticker:cat]]'], {
+          onRequest: (req) => requests.push(req),
+        }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      stickers,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '一起出门吗' });
+
+    // 清单进了提示词，模型不需要再调一次模型来挑
+    expect(requests[0]?.system).toContain('【表情库】');
+    expect(requests[0]?.system).toContain('[[sticker:');
+    expect(calls).toEqual(['send:cat']);
+    expect(result.text).toBe('走啦。');
+    expect(result.image).toEqual({ data: Uint8Array.from([7, 8]), mime: 'image/png', prompt: '库表情：cat' });
+  });
+
+  it('名字不在库里就不贴图，正文照样干净', async () => {
+    const stickers = stickerPort({
+      execute: async (): Promise<StickerOutcome> => ({ ok: false, message: '库里没有叫「猫猫」的表情。' }),
+    });
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': streamProvider('openai-compat', ['好啊。\n[[sticker:猫猫]]']),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      stickers,
+    });
+
+    const result = await createChatService(harness.deps).run({ ...CTX, userText: '一起出门吗' });
+
+    expect(result.text).toBe('好啊。');
+    expect(result.image).toBeUndefined();
+  });
+
+  it('库里一张都没有时提示词里不出现这段', async () => {
+    const requests: LlmRequest[] = [];
+    const harness = makeHarness({
+      providers: {
+        'openai-compat': streamProvider('openai-compat', ['嗯。'], { onRequest: (req) => requests.push(req) }),
+      },
+      keys: { 'openai-compat': decryptedKey('openai-compat') },
+      routes: { global: ROUTE },
+      prompts: { global: { segments: [segment('main', '你是示例角色。')] } },
+      stickers: stickerPort({ describe: async () => '库里还没有表情，管理员可以先回复一张图说「抓表情」。' }),
+    });
+
+    await createChatService(harness.deps).run({ ...CTX, userText: '一起出门吗' });
+
+    expect(requests[0]?.system).not.toContain('【表情库】');
+    expect(requests[0]?.system).not.toContain('[[sticker:');
+  });
+});

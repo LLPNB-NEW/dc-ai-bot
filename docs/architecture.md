@@ -6838,7 +6838,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 
 ### 99.3 门牌 → 架构节
 
-§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 46 条，按节号排：
+§1–§69 早于门牌约定，节头一律不带门牌；从 §70 起每个新节都带。下表是带门牌的节与补记的 §75，共 47 条，按节号排：
 
 | 节 | 门牌 | 日期 | 主题 |
 | --- | --- | --- | --- |
@@ -6888,6 +6888,7 @@ Discord 侧的斜杠命令只保留 `/chat` `/model` `/help` 三条。`/reset`�
 | §110 | `sticker-library-7` | 2026-12-03 | 表情可全服共享 |
 | §111 | `sticker-library-8` | 2026-12-03 | 表情库多选批量 |
 | §112 | `sticker-library-9` | 2026-12-03 | 按场景自己贴表情 |
+| §113 | `sticker-library-10` | 2026-12-04 | 正文点名贴表情 |
 
 节里的正文才是那份细节（改了什么、迁移、验证、回滚）；这里只解决「门牌叫什么 → 去哪一节看」。
 
@@ -7607,7 +7608,7 @@ grep -n '^## ' docs/architecture.md | tail -5
 - 模型决定贴不贴，代码不按关键词强插；「发表情」这类指令即使没点名，也应该调 `send`（query 留空）。
 - 贴图是附件，不是正文里的 `:名字:`；两者互不影响，正文表情仍只受当前服务器自定义表情数量限制。
 - 表情是否跨服由 §110 的 `is_global` 决定，与本节无关。
-- 线上预设的「表情库」段已补上场景贴图说明（两层各 56 段，该段 372→489 字）；写入前备份在服务器 `/home/llp/prompts-backup-sticker-library-9.json`（权限 600）。
+- 线上预设的「表情库」段已补上场景贴图说明（两层各 56 段，该段 372→489 字）；写入前备份在服务器用户主目录的 `prompts-backup-sticker-library-9.json`（权限 600）。
 
 ### 112.5 验证
 - `test/node.stickers.test.ts` 新增「没点名就随机贴一张，库里空时说清楚」：空库报文、`grab` 后 `send` 无 query 回「贴了「cat」。」、`mime` 为 `image/png`、字节等于原图；该文件 23 passed。
@@ -7617,3 +7618,37 @@ grep -n '^## ' docs/architecture.md | tail -5
 
 ### 112.6 回滚
 - 退回 `sticker-library-8`：空 query 的 `send` 重新变成「要贴哪张表情？说个名字。」，只给 query 不给 action 的调用被忽略；数据无变化，不需要回滚迁移。
+
+## 113. 表情库：正文里点名贴图（sticker-library-10，2026-12-04）
+
+### 113.1 需求与边界
+- 用户不想为了挑一张图**额外调一次模型**：「能不能不用额外调用一个模型选表情 单模型就可以看到全部表情名称然后加入正文里发」。
+- 做法：把表情库清单（最多 120 个名字，本服 + 全局，§110）直接拼进提示词；模型想贴就在正文里单独写一行 `[[sticker:名字]]`，core 把这行剥掉、按名字取图当附件发。整轮仍然只调一个模型。
+- 边界：一轮最多一张（只认第一个指令）；名字不在库里就不贴、正文照常；指令语法永不进用户可见正文（流式进度也一并剥掉）。
+- 两种对话模式都生效：普通模式进 system 的【表情库】段，上下文工具模式进 `context` 工具描述体；表情库为空时整段不出现。
+
+### 113.2 契约
+- 没有新路由、没有新迁移、没有新字段。
+- `src/core/stickers/sticker.ts` 新增：`STICKER_DIRECTIVE_PREFIX = '[[sticker:'`、`splitStickerDirective(raw): { text: string; name: string }`（逐行剥掉所有指令，名字取第一个并过 `clampStickerName`；独占一行的指令整行删掉、行尾空白剥掉、连续空行压一个、整体 trim——与 §28 的 `[[react:…]]` 同一套规则）。正则不设名字长度上限，超长名字整段剥掉再裁到 40，避免没匹配上的语法漏进正文。
+- `TurnResult.image` 的形状不变：贴图仍是附件（`{ data, mime, prompt }`），与抓图工具走同一条路。
+
+### 113.3 实现
+- `src/core/chat/service.ts`：`visibleReplyText(raw)` = `splitStickerDirective(visibleText(raw)).text`，三处流式进度改用它；`stickerSection` 由 `deps.stickers.describe(ctx.guildId)` 拼成（不再只在上下文工具模式下读），空库时整段省略；正文末尾 `splitStickerDirective(voiceStripped)` 得到干净正文与 `stickerName`，随后按条件调 `deps.stickers.execute(ctx.guildId, { action: 'send', query: stickerName }, source)` 回填 `result.image`，命中打 `[chat] 表情包 name=…`，没命中打 warn「贴图指令没找到：…」，抛错只 warn 不改正文。
+- 已有 `imageResult`（画图工具）或 `stickerOutcome.image`（上下文工具模式贴图）时不再重复贴。
+- `src/node/stickers/service.ts` 的 `describe` 把清单上限从 40 个名字提到 `STICKER_PROMPT_NAMES = 120`（模型要能从清单里挑，列太少等于没得挑）。
+
+### 113.4 规则
+- 只有管理员能写库（抓图/导入），贴图任何成员都能触发。
+- 贴图是附件，不是正文里的 `:名字:`；两者互不影响。
+- 模型给出的名字必须与清单里的名字一致（`store.search` 精确 → LIKE → id 前缀），找不到就保持不贴，不做随机兜底——避免听错名字后贴错图。
+- 表情是否跨服仍由 §110 的 `is_global` 决定。
+
+### 113.5 验证
+- `test/stickers.core.test.ts` 新增 5 例：同行/独占一行都剥、只认第一个名字、未闭合不炸、超长名字按 40 裁、前缀常量；该文件 11 passed。
+- `test/chat.service.test.ts` 新增 3 例：正文带 `[[sticker:cat]]` → `result.text` 干净、`execute('send', { query: 'cat' })` 被调用一次、`result.image` 来自库里那张、system 含【表情库】与指令语法；名字不在库 → 无 `image`、正文仍干净；空库 → 提示词里不出现这一段；该文件 177 passed。
+- `test/node.stickers.test.ts` 23 passed（清单上限改动不影响既有断言）。
+- 全量：Workers 114 文件 / 2067 passed；Node 19 文件 / 237 passed + 2 skipped；`typecheck`、`typecheck:web` exit 0；`build:web` 产物仍是 `dist/web/assets/index-DgIRg6cw.js` 588.98 kB（gzip 159.93，本版没动前端）；`privacy:scan` 379 文件 0 命中。
+- 门牌 `sticker-library-10`：`src/workers/gateway/engine.ts:155`、`test/gateway.node.test.ts:229`。
+
+### 113.6 回滚
+- 退回 `sticker-library-9`：正文里的 `[[sticker:…]]` 不再被剥掉（会原样发给用户），贴图回到「模型调 `stickers` 工具」那条路；数据无变化，不需要回滚迁移。

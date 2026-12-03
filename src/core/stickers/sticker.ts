@@ -183,3 +183,38 @@ export function isAllowedStickerUrl(raw: string): boolean {
   }
   return true;
 }
+
+
+/** 贴图指令前缀（§113）：模型在正文里写 `[[sticker:名字]]`，core 剥掉后去库里取那张当附件 */
+export const STICKER_DIRECTIVE_PREFIX = '[[sticker:';
+
+/**
+ * `[[sticker:` + 任意非 `]`、非换行字符 + `]]`；可同行、可独占一行。
+ * 这里不设长度上限：模型写超长名字也要整段剥掉（再按 STICKER_NAME_MAX 裁），
+ * 否则一段没匹配上的语法会原样漏进用户看到的消息里。
+ */
+const STICKER_DIRECTIVE_PATTERN = /\[\[sticker:([^\]\n]+)\]\]/gu;
+
+/**
+ * 剥掉正文里所有 `[[sticker:…]]`：返回干净正文与第一个名字（一轮最多贴一张，后面的忽略）。
+ * 独占一行的指令整行删掉、行尾空白剥掉、连续空行压成一个、整体 trim——与 §28 的 [[react:]] 同一套规则。
+ */
+export function splitStickerDirective(raw: string): { text: string; name: string } {
+  let name = '';
+  const lines: string[] = [];
+  for (const line of raw.split('\n')) {
+    let stripped = false;
+    const text = line
+      .replace(STICKER_DIRECTIVE_PATTERN, (_match: string, inner: string): string => {
+        const value = clampStickerName(inner.trim());
+        if (name === '' && value !== '') name = value;
+        stripped = true;
+        return '';
+      })
+      .replace(/[ \t\r]+$/, '');
+    if (stripped && text === '') continue;
+    if (text === '' && lines.length > 0 && lines[lines.length - 1] === '') continue;
+    lines.push(text);
+  }
+  return { text: lines.join('\n').trim(), name };
+}

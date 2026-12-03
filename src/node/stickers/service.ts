@@ -77,6 +77,10 @@ const MANAGE_GUILD = 1n << 5n;
 /** 一次抓取最多处理几个候选：抓 6 张已经够用，再多就是误触 */
 const GRAB_LIMIT = STICKER_NAMING_BATCH;
 
+/** 提示词里最多列几个名字（§113）：模型照这份清单挑图，列太多会挤掉正文的空间 */
+const STICKER_PROMPT_NAMES = 120;
+
+
 /** 导入的入参归一：链接导入名字空着，表情导入带来表情名 */
 interface ImportSource {
   url: string;
@@ -116,6 +120,7 @@ function base64Of(bytes: Uint8Array): string {
 function bytesOfBase64(value: string): Uint8Array {
   return new Uint8Array(Buffer.from(value, 'base64'));
 }
+
 
 /** 链接的文件名当兜底名字：识图模型没配时，至少让这些图互相分得开 */
 function linkLabel(url: string): string {
@@ -681,12 +686,13 @@ export function createStickerService(options: StickerServiceOptions): StickerSer
     if (guildId.trim() === '') return '';
     const entries = await store.list(guildId);
     if (entries.length === 0) return '库里还没有表情，管理员可以回复一张图 @我说「抓表情」。';
-    const names = entries.slice(0, 40).map((entry) => entry.name);
+    const names = entries.slice(0, STICKER_PROMPT_NAMES).map((entry) => entry.name);
     const suffix = entries.length > names.length ? ' 等 ' + String(entries.length) + ' 张' : '';
     const shared = entries.filter((entry) => entry.isGlobal).length;
     const scope = shared > 0 ? '，其中 ' + String(shared) + ' 张所有服务器通用' : '';
     return '库里 ' + String(entries.length) + ' 张' + scope + '：' + names.join('、') + suffix;
   }
+
 
   async function setGlobalMany(
     guildId: string,
