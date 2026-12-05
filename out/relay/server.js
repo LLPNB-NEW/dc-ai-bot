@@ -1278,6 +1278,7 @@ function annotateRequest(request, extra) {
     const total = Math.max(0, Number(record.ms) || 0);
     record.chars = chars;
     record.tokens = tokens;
+    record.salvage = String((extra && extra.salvage) || "");
     // 首字：拿到第一段正文的时刻；拿不到（整包返回）就退回整条请求的耗时。
     const ttft = firstTextAt > 0 ? Math.max(0, Math.round(firstTextAt - request.createdAt)) : total;
     record.ttftMs = Math.min(ttft, total);
@@ -1290,7 +1291,7 @@ function annotateRequest(request, extra) {
 
 /** 汇总桶：平均首字 / 平均生成耗时 / 平均 TPS 只统计成功且带 tokens 的请求。 */
 function requestStatBucket(rows) {
-    const bucket = { count: 0, okCount: 0, failed: 0, avgTtftMs: 0, avgGenMs: 0, avgMs: 0, avgTps: 0, tokens: 0, chars: 0 };
+    const bucket = { count: 0, okCount: 0, failed: 0, salvaged: 0, avgTtftMs: 0, avgGenMs: 0, avgMs: 0, avgTps: 0, tokens: 0, chars: 0 };
     let ttftSum = 0;
     let ttftN = 0;
     let genSum = 0;
@@ -1304,6 +1305,7 @@ function requestStatBucket(rows) {
         msSum += ms;
         bucket.tokens += Math.max(0, Number(row.tokens) || 0);
         bucket.chars += Math.max(0, Number(row.chars) || 0);
+        if (row.salvage) bucket.salvaged += 1;
         if (!row.ok) {
             bucket.failed += 1;
             continue;
@@ -1420,7 +1422,8 @@ class PendingRequest {
             ms: Math.max(0, Math.round(now() - this.createdAt)),
             bytes: this.raw ? this.raw.length : 0,
             chunks: this.chunks,
-            waitMs: this.firstChunkAt ? Math.max(0, this.firstChunkAt - this.createdAt) : 0
+            waitMs: this.firstChunkAt ? Math.max(0, this.firstChunkAt - this.createdAt) : 0,
+            salvage: ""
         });
         if (result.ok) {
             this.executor.requestsServed += 1;
@@ -1458,6 +1461,13 @@ const WAA_GENERATE_URL = "https://alkalimakersuite-pa.clients6.google.com"
 // 多个 Google 账号：每个号一份 Cookie，请求按顺序挑可用的号；额度/权限被拒就临时跳过它换下一个。
 const WAA_ACCOUNTS_PATH = (process.env.WAA_ACCOUNTS_PATH || (WAA_COOKIES_PATH ? path.join(path.dirname(WAA_COOKIES_PATH), "waa-accounts.json") : "")).trim();
 const WAA_INBOX_PATH = (process.env.WAA_INBOX_PATH || (WAA_COOKIES_PATH ? path.join(path.dirname(WAA_COOKIES_PATH), "waa-inbox.json") : "")).trim();
+// 浏览器那份登录态在宿主上每 5 分钟导出一份到 inbox，relay 自动并进公共池，不用人手点导入。
+const WAA_INBOX_SYNC_MS = Math.max(60000, toInt(process.env.WAA_INBOX_SYNC_MS, 5 * 60 * 1000));
+// 快照太旧就别再往池里塞：浏览器多半关了或者采集挂了，塞进来只会是个很快就死的号。
+const WAA_INBOX_MAX_AGE_MS = Math.max(60000, toInt(process.env.WAA_INBOX_MAX_AGE_MS, 30 * 60 * 1000));
+// 一个浏览器 profile 只能对应一个号：宿主挂第二台 Chrome 时，各自写 waa-inbox.json / waa-inbox-2.json。
+const WAA_INBOX_DIR = WAA_INBOX_PATH ? path.dirname(WAA_INBOX_PATH) : "";
+const WAA_INBOX_FILE_RE = /^waa-inbox(?:-(\d+))?\.json$/;
 const WAA_AUTH_BLOCK_MS = Math.max(10000, toInt(process.env.WAA_AUTH_BLOCK_MS, 10 * 60 * 1000));
 const WAA_QUOTA_BLOCK_MS = Math.max(60000, toInt(process.env.WAA_QUOTA_BLOCK_MS, 60 * 60 * 1000));
 const WAA_MAX_ACCOUNT_TRIES = Math.max(1, toInt(process.env.WAA_MAX_ACCOUNT_TRIES, 3));
@@ -1939,6 +1949,82 @@ function saveKeepaliveSettings() {
     }
 }
 
+// 失败调用救援的三档开关：reply（reply 类工具调用把正文并进 content）、notools（客户端没声明工具时
+// 把调用体当正文）、malformed（上游回 Malformed function call 时把正文捞出来）。
+// 面板值优先，没设就跟随环境变量，两个都没有就是开——默认行为与加开关之前一致。
+const PG_FEATURES_PATH = (process.env.PG_FEATURES_PATH || (WAA_ACCOUNTS_PATH ? path.join(path.dirname(WAA_ACCOUNTS_PATH), "features.json") : "")).trim();
+const SALVAGE_BRANCHES = ["reply", "notools", "malformed"];
+const salvageSettings = { reply: null, notools: null, malformed: null, updatedAt: 0 };
+const SALVAGE_ENV = {
+    reply: parseSalvageFlag(process.env.PG_SALVAGE_REPLY),
+    notools: parseSalvageFlag(process.env.PG_SALVAGE_NOTOOLS),
+    malformed: parseSalvageFlag(process.env.PG_SALVAGE_MALFORMED)
+};
+
+/** on/off/true/false/1/0 → true/false，其它（含空）→ null，表示「这一档没设」。 */
+function parseSalvageFlag(value) {
+    const text = String(value == null ? "" : value).trim().toLowerCase();
+    if (!text) return null;
+    if (text === "1" || text === "on" || text === "true" || text === "yes") return true;
+    if (text === "0" || text === "off" || text === "false" || text === "no") return false;
+    return null;
+}
+
+/** 一档的生效值：面板 → 环境变量 → 开。 */
+function salvageEnabled(branch) {
+    const panel = salvageSettings[branch];
+    if (panel === true || panel === false) return panel;
+    const env = SALVAGE_ENV[branch];
+    return env === true || env === false ? env : true;
+}
+
+function salvageEffective() {
+    const out = {};
+    for (const branch of SALVAGE_BRANCHES) out[branch] = salvageEnabled(branch);
+    return out;
+}
+
+function salvageSource() {
+    for (const branch of SALVAGE_BRANCHES) {
+        if (salvageSettings[branch] === true || salvageSettings[branch] === false) return "panel";
+    }
+    for (const branch of SALVAGE_BRANCHES) {
+        if (SALVAGE_ENV[branch] === true || SALVAGE_ENV[branch] === false) return "env";
+    }
+    return "default";
+}
+
+function salvageLabel() {
+    return SALVAGE_BRANCHES.map((branch) => branch + "=" + (salvageEnabled(branch) ? "开" : "关")).join(" ");
+}
+
+function loadSalvageSettings() {
+    if (!PG_FEATURES_PATH) return;
+    try {
+        const raw = JSON.parse(fs.readFileSync(PG_FEATURES_PATH, "utf8"));
+        const salvage = (raw && raw.salvage) || {};
+        for (const branch of SALVAGE_BRANCHES) salvageSettings[branch] = parseSalvageFlag(salvage[branch]);
+        salvageSettings.updatedAt = Number(raw && raw.updatedAt) || 0;
+        log("失败调用救援已加载 " + salvageLabel() + " 来源=" + salvageSource() + " 文件=" + PG_FEATURES_PATH);
+    } catch (_) {}
+}
+
+/** 只写面板值：null 留在文件里表示「跟随环境变量」，别把 env 的生效值固化成面板覆盖。 */
+function saveSalvageSettings() {
+    if (!PG_FEATURES_PATH) return false;
+    try {
+        fs.mkdirSync(path.dirname(PG_FEATURES_PATH), { recursive: true });
+        fs.writeFileSync(PG_FEATURES_PATH, JSON.stringify({
+            salvage: { reply: salvageSettings.reply, notools: salvageSettings.notools, malformed: salvageSettings.malformed },
+            updatedAt: salvageSettings.updatedAt
+        }, null, 2), { mode: 0o600 });
+        return true;
+    } catch (error) {
+        log("失败调用救援开关写盘失败 " + (error && error.message));
+        return false;
+    }
+}
+
 /**
  * 给一个号续滚动 Cookie。返回 { changed, status, psidtsBefore, psidtsAfter, stale }：
  * 「续期成功」证明不了号还活着（死号照样下发新 Cookie），调用方要靠 status 和 PSIDTS 有没有
@@ -2276,6 +2362,7 @@ const WAA_TIER_URL = "https://alkalimakersuite-pa.clients6.google.com/$rpc/googl
 const WAA_TIER_MS = Math.max(600000, toInt(process.env.WAA_TIER_MS, 12 * 60 * 60 * 1000));
 const WAA_TIER_NAMES = { 0: "Free", 1: "Pro", 2: "Ultra", 3: "Plus" };
 let waaTierTimer = null;
+let waaInboxTimer = null;
 
 function waaTierNameOf(value) {
     const n = Number(value);
@@ -4881,49 +4968,56 @@ function replyShape(raw, toolsAllowed) {
     const calls = extractFunctionCalls(raw);
     const policyBlock = text ? "" : policyNoticeOf(raw);
     const shaped = (function () {
-        if (policyBlock) return { text: "", calls: [], salvaged: "", policyBlock };
+        const salvageReply = salvageEnabled("reply");
+        const salvageNoTools = salvageEnabled("notools");
+        const salvageMalformed = salvageEnabled("malformed");
+        if (policyBlock) return { text: "", calls: [], salvaged: "", salvageBranch: "", policyBlock };
         if (text || calls.length > 0) {
             // reply 类工具调用携带的就是本轮正文：把它并进 content，并移除这通调用。
             // 否则只声明了 tools 的客户端（Tavern）会收到 content=null + 一个它不认识的
             // soliumbra_reply，界面上就是一条空白回复；bot 的 story_reply 同理。
             // 有先导文本时也要并：模型常见形状是「一句开场」+ 正文全在参数里，
             // 只留 text 会让客户端显示半截，只留参数又会吞掉开场，故按包含关系合并。
-            const delivery = replyDelivery(calls);
+            const delivery = salvageReply ? replyDelivery(calls) : null;
             if (delivery) {
                 const rest = calls.filter((_, index) => index !== delivery.index);
                 const merged = mergeReplyText(text, delivery.body);
                 if (text) log("先导文本并入 reply 正文 text=" + text.length + " body=" + delivery.body.length + " merged=" + merged.length);
-                return { text: merged, calls: rest, salvaged: "reply" };
+                return { text: merged, calls: rest, salvaged: "reply", salvageBranch: "reply" };
             }
             // 客户端没声明工具时，这通调用它消费不了：把参数里的正文捞出来当正文交回去。
             // 线上案例：bot 的表情选择小模型不带 tools，却回了 soliumbra_reply 调用，
             // 正文被翻成 tool_calls 后客户端拿到的 content 是空串，这一轮就没表情可贴。
-            if (!text && toolsAllowed === false) {
+            if (!text && toolsAllowed === false && salvageNoTools) {
                 const body = callBodyText(calls[0]);
-                if (body) return { text: body, calls: [], salvaged: "无工具" };
+                if (body) return { text: body, calls: [], salvaged: "无工具", salvageBranch: "notools" };
             }
-            return { text, calls, salvaged: "" };
+            return { text, calls, salvaged: "", salvageBranch: "" };
         }
         const malformed = readMalformedStrings(raw);
-        for (const item of malformed) {
-            const parsed = parseMalformedCall(item);
-            if (parsed && parsed.text) return { text: parsed.text, calls: [], salvaged: parsed.name };
+        if (salvageMalformed) {
+            for (const item of malformed) {
+                const parsed = parseMalformedCall(item);
+                if (parsed && parsed.text) return { text: parsed.text, calls: [], salvaged: parsed.name, salvageBranch: "malformed" };
+            }
         }
         // 客户端没声明工具时，这通失败调用不可能被它消费：把调用体当正文交回去。
         // 否则一次纯文本完成（例如 bot 的表情选择小模型）会被翻成 tool_calls、正文全丢。
         if (toolsAllowed === false) {
-            for (const item of malformed) {
-                const parsed = parseMalformedCall(item);
-                const body = parsed && parsed.text ? parsed.text : item.slice(MALFORMED_MARKER.length).trim();
-                if (body) return { text: body, calls: [], salvaged: "无工具" };
+            if (salvageNoTools) {
+                for (const item of malformed) {
+                    const parsed = parseMalformedCall(item);
+                    const body = parsed && parsed.text ? parsed.text : item.slice(MALFORMED_MARKER.length).trim();
+                    if (body) return { text: body, calls: [], salvaged: "无工具", salvageBranch: "notools" };
+                }
             }
         } else {
             for (const item of malformed) {
                 const call = malformedCallShape(item);
-                if (call) return { text: "", calls: [call], salvaged: "" };
+                if (call) return { text: "", calls: [call], salvaged: "", salvageBranch: "" };
             }
         }
-        return { text, calls, salvaged: "" };
+        return { text, calls, salvaged: "", salvageBranch: "" };
     })();
     log("响应形状 text=" + shaped.text.length + " calls=" + shaped.calls.map((call) => call.name + "(" + String(call.arguments || "").length + ")").join(",") + " rawLen=" + String(raw).length);
     if (!shaped.text) {
@@ -5746,6 +5840,12 @@ async function handleRequest(req, res) {
         return;
     }
 
+    if (pathname === "/admin/api/features") {
+        if (req.method === "POST") await handleAdminFeaturesSet(req, res, url);
+        else handleAdminFeatures(req, res, url);
+        return;
+    }
+
     if (pathname === "/admin/api/keys") {
         if (req.method !== "GET") {
             sendJson(res, 405, { error: { code: "method_not_allowed", message: "请使用 GET" } });
@@ -6313,6 +6413,11 @@ function handleAdminOverview(req, res, url) {
             cookiesLoadedAt: waaCookies.loadedAt || 0,
             accounts: waaAccountsSummary(),
             alerts: waaAlertSummary(),
+            salvage: {
+                effective: salvageEffective(),
+                source: salvageSource(),
+                recent: recentRequests.filter((item) => Boolean(item.salvage)).length
+            },
             signerReady: Boolean(waaSigner.child && waaSigner.ready),
             signerRestarts: waaSigner.restarts || 0,
             proxyConfigured: Boolean(WAA_PROXY),
@@ -6404,6 +6509,9 @@ function handleAdminConfig(req, res, url) {
             waaRotateMinAgeMs: rotateMinAgeMs(),
             waaKeepaliveSource: rotateSource(),
             waaKeepaliveFile: WAA_KEEPALIVE_PATH ? path.basename(WAA_KEEPALIVE_PATH) : "",
+            salvage: salvageEffective(),
+            salvageSource: salvageSource(),
+            featuresFile: PG_FEATURES_PATH ? path.basename(PG_FEATURES_PATH) : "",
             waaProbeMs: WAA_PROBE_MS,
             waaTierMs: WAA_TIER_MS,
             alertRepeatMs: alertRepeatMs(),
@@ -6614,37 +6722,96 @@ function adminAccountsPayload() {
     };
 }
 
-/** 宿主侧脚本把当前浏览器账号的 Cookie 写到 inbox，这里只读它的元信息，不碰内容。 */
-function waaInboxInfo() {
-    if (!WAA_INBOX_PATH) return { available: false, savedAt: 0, cookieCount: 0, hasLogin: false, ageSeconds: 0 };
+/** 宿主侧脚本把各自浏览器账号的 Cookie 写进 inbox 目录，这里只读元信息和内容，不碰浏览器。 */
+function waaInboxSources() {
+    if (!WAA_INBOX_PATH) return [];
+    let names = [];
+    try {
+        names = fs.readdirSync(WAA_INBOX_DIR).filter((name) => WAA_INBOX_FILE_RE.test(name));
+    } catch (error) {
+        return fs.existsSync(WAA_INBOX_PATH) ? [{ name: path.basename(WAA_INBOX_PATH), label: "浏览器同步" }] : [];
+    }
+    names.sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    return names.map((name) => {
+        const hit = WAA_INBOX_FILE_RE.exec(name);
+        const index = hit && hit[1] ? Number(hit[1]) : 1;
+        return { name, label: index > 1 ? "浏览器同步 " + index : "浏览器同步" };
+    });
+}
+
+function waaInboxFileOf(source) {
+    const name = String(source || "").trim();
+    if (name && WAA_INBOX_FILE_RE.test(name) && WAA_INBOX_DIR) return path.join(WAA_INBOX_DIR, name);
+    const list = waaInboxSources();
+    return list.length && WAA_INBOX_DIR ? path.join(WAA_INBOX_DIR, list[0].name) : "";
+}
+
+function waaInboxRead(source) {
+    const file = waaInboxFileOf(source);
+    if (!file) return null;
     let parsed;
     try {
-        parsed = JSON.parse(fs.readFileSync(WAA_INBOX_PATH, "utf8"));
+        parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (error) {
-        if (error && error.code !== "ENOENT") log("WAA inbox 读取失败 " + WAA_INBOX_PATH + " " + String((error && error.message) || ""));
-        return { available: false, savedAt: 0, cookieCount: 0, hasLogin: false, ageSeconds: 0 };
+        if (error && error.code !== "ENOENT") log("WAA inbox 读取失败 " + file + " " + String((error && error.message) || ""));
+        return null;
     }
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed && parsed.cookies) ? parsed.cookies : [];
     const names = new Set(list.filter((item) => item && item.name).map((item) => String(item.name)));
     const savedAt = Number(parsed && parsed.savedAt) || 0;
     return {
-        available: list.length > 0,
+        file,
+        name: path.basename(file),
+        parsed,
         savedAt,
         cookieCount: list.length,
         hasLogin: names.has("__Secure-1PSID") || names.has("__Secure-3PSID") || names.has("SID"),
+        hasSeed: names.has("LSID") || names.has("__Host-1PLSID") || names.has("__Host-3PLSID"),
         ageSeconds: savedAt ? Math.max(0, Math.round((Date.now() - savedAt) / 1000)) : 0
     };
 }
 
-function waaInboxCookies() {
-    if (!WAA_INBOX_PATH) throw httpError(400, "inbox_missing", "没有配置 inbox 路径");
-    let parsed;
-    try {
-        parsed = JSON.parse(fs.readFileSync(WAA_INBOX_PATH, "utf8"));
-    } catch (error) {
-        throw httpError(400, "inbox_missing", "还没同步过浏览器 Cookie（找不到 " + path.basename(WAA_INBOX_PATH) + "）");
-    }
-    return waaParseCookieInput(parsed);
+/** 每个来源各记一份同步进度：第二份更新、第一份没动的时候不能互相顶掉。 */
+const waaInboxStates = new Map();
+
+function waaInboxStateOf(name) {
+    const key = String(name || "waa-inbox.json");
+    if (!waaInboxStates.has(key)) waaInboxStates.set(key, { syncedSavedAt: 0, syncAt: 0, error: "" });
+    return waaInboxStates.get(key);
+}
+
+function waaInboxInfo() {
+    const sources = waaInboxSources().map((item) => {
+        const state = waaInboxStateOf(item.name);
+        const read = waaInboxRead(item.name);
+        return {
+            name: item.name,
+            label: item.label,
+            available: Boolean(read && read.cookieCount > 0),
+            savedAt: read ? read.savedAt : 0,
+            cookieCount: read ? read.cookieCount : 0,
+            hasLogin: read ? read.hasLogin : false,
+            hasSeed: read ? read.hasSeed : false,
+            ageSeconds: read ? read.ageSeconds : 0,
+            syncedAt: state.syncAt,
+            syncError: state.error
+        };
+    });
+    const first = sources[0] || { available: false, savedAt: 0, cookieCount: 0, hasLogin: false, hasSeed: false, ageSeconds: 0, syncedAt: 0, syncError: "" };
+    return Object.assign({}, first, {
+        available: sources.some((item) => item.available),
+        count: sources.length,
+        sources,
+        syncMinutes: WAA_INBOX_PATH ? Math.round(WAA_INBOX_SYNC_MS / 60000) : 0
+    });
+}
+
+function waaInboxCookies(source) {
+    const file = waaInboxFileOf(source);
+    if (!file) throw httpError(400, "inbox_missing", "没有配置 inbox 路径");
+    const read = waaInboxRead(source);
+    if (!read) throw httpError(400, "inbox_missing", "还没同步过浏览器 Cookie（找不到 " + path.basename(file) + "）");
+    return waaParseCookieInput(read.parsed);
 }
 
 /** 没有 __Secure-1PSID 之类就说明拿到的是登录页的 Cookie，导进来也只会 401/403。 */
@@ -6654,6 +6821,56 @@ function waaRequireLoginCookies(cookies) {
         throw httpError(400, "cookies_no_session", "这份 Cookie 里没有 __Secure-1PSID / SID，多半是从没登录的页面导出的，先在浏览器里登录 AI Studio 再导");
     }
     return cookies;
+}
+
+/** 把每份 inbox 里最新的 Cookie 并进池子；同一份登录态会就地更新（顺带清掉停用状态）。 */
+async function waaSyncFromInbox(reason) {
+    const sources = waaInboxSources();
+    if (!sources.length) return false;
+    let synced = 0;
+    for (const source of sources) {
+        const state = waaInboxStateOf(source.name);
+        const read = waaInboxRead(source.name);
+        if (!read || !read.savedAt || read.savedAt <= state.syncedSavedAt) continue;
+        if (Date.now() - read.savedAt > WAA_INBOX_MAX_AGE_MS) {
+            state.syncedSavedAt = read.savedAt;
+            log("WAA 自动同步跳过：这份快照已经 " + Math.round((Date.now() - read.savedAt) / 60000) + " 分钟没更新（" + source.name + "，浏览器还开着吗）");
+            continue;
+        }
+        let cookies;
+        try {
+            cookies = waaRequireLoginCookies(waaParseCookieInput(read.parsed));
+        } catch (error) {
+            state.syncedSavedAt = read.savedAt;
+            state.error = String((error && error.message) || "登录态无效");
+            log("WAA 自动同步失败（" + source.name + "）：" + state.error);
+            continue;
+        }
+        let added;
+        try {
+            added = waaAddAccount({ label: source.label, email: "", cookies, owner: "", ownerMask: "" });
+        } catch (error) {
+            state.syncedSavedAt = read.savedAt;
+            state.error = String((error && error.message) || "写入账号失败");
+            log("WAA 自动同步失败（" + source.name + "）：" + state.error);
+            continue;
+        }
+        state.syncedSavedAt = read.savedAt;
+        state.syncAt = Date.now();
+        state.error = "";
+        synced += 1;
+        log("WAA 自动同步浏览器 Cookie " + (added && added.merged ? "就地更新" : "新增账号") + " 标签=" + source.label + " 条数=" + cookies.length + "（" + source.name + "，" + (reason || "定时") + "）");
+    }
+    return synced;
+}
+
+function waaStartInboxSync() {
+    if (!WAA_INBOX_PATH || waaInboxTimer) return;
+    waaInboxTimer = setInterval(() => { waaSyncFromInbox("定时").catch(() => {}); }, WAA_INBOX_SYNC_MS);
+    waaInboxTimer.unref?.();
+    // 采集器和 relay 谁先起说不准，等 20 秒再读第一份。
+    setTimeout(() => { waaSyncFromInbox("启动").catch(() => {}); }, 20000).unref?.();
+    log("WAA 浏览器 Cookie 自动同步已排程 间隔=" + Math.round(WAA_INBOX_SYNC_MS / 60000) + " 分钟（" + WAA_INBOX_DIR + "，一个 waa-inbox*.json 一个号 → 公共池）");
 }
 
 /** 后台传过来的归属："" 是公共池，否则是某个 Key 的短哈希（也接受掩码）。 */
@@ -6924,7 +7141,7 @@ async function handleAdminAccountImport(req, res, url) {
     }
     let cookies;
     try {
-        cookies = waaRequireLoginCookies(waaInboxCookies());
+        cookies = waaRequireLoginCookies(waaInboxCookies(body && body.source));
     } catch (error) {
         const status = Number(error && error.status) || 400;
         sendJson(res, status, { error: { code: (error && error.code) || "inbox_missing", message: String((error && error.message) || "导入失败") } });
@@ -7036,6 +7253,62 @@ async function handleAdminKeepaliveSet(req, res, url) {
         + Math.round(rotateMinAgeMs() / 60000) + " 分钟" + (saved ? "" : "（写盘失败，只在内存生效）")
         + (rearmed ? "" : "（当前不是 WAA 模式，换挡未生效）"));
     sendJson(res, 200, { ok: true, saved, rearmed, keepalive: adminKeepalivePayload() });
+}
+
+/** GET /admin/api/features：可用性开关的生效值与来源（目前只有失败调用救援三档）。 */
+function adminFeaturesPayload() {
+    return {
+        salvage: { reply: salvageSettings.reply, notools: salvageSettings.notools, malformed: salvageSettings.malformed },
+        effective: salvageEffective(),
+        source: salvageSource(),
+        updatedAt: salvageSettings.updatedAt,
+        file: PG_FEATURES_PATH ? path.basename(PG_FEATURES_PATH) : "",
+        env: { reply: SALVAGE_ENV.reply, notools: SALVAGE_ENV.notools, malformed: SALVAGE_ENV.malformed }
+    };
+}
+
+/** GET /admin/api/features */
+function handleAdminFeatures(req, res, url) {
+    if (!adminMethodGuard(req, res, "GET")) return;
+    if (!adminAuthed(req, res, url)) return;
+    sendJson(res, 200, adminFeaturesPayload());
+}
+
+/** POST /admin/api/features {salvage:{reply,notools,malformed}}：true / false / null（null=跟随环境变量）。 */
+async function handleAdminFeaturesSet(req, res, url) {
+    if (!adminMethodGuard(req, res, "POST")) return;
+    if (!adminAuthed(req, res, url)) return;
+    let body;
+    try {
+        body = await readJsonBody(req, 8 * 1024);
+    } catch (error) {
+        sendJson(res, 400, { error: { code: "invalid_json", message: "请求体不是合法 JSON" } });
+        return;
+    }
+    const patch = body && body.salvage;
+    if (!patch || typeof patch !== "object") {
+        sendJson(res, 400, { error: { code: "features_invalid", message: "请求体要给 { salvage: { reply, notools, malformed } }" } });
+        return;
+    }
+    const next = {};
+    for (const branch of SALVAGE_BRANCHES) {
+        if (patch[branch] === undefined) continue;
+        // null 是合法值：把它写回「跟随环境变量」，而不是固化成当前生效值。
+        if (patch[branch] === null) { next[branch] = null; continue; }
+        const value = parseSalvageFlag(patch[branch]);
+        if (value === null) {
+            sendJson(res, 400, { error: { code: "features_invalid", message: "开关只能是 true / false / null" } });
+            return;
+        }
+        next[branch] = value;
+    }
+    for (const branch of SALVAGE_BRANCHES) {
+        if (next[branch] !== undefined) salvageSettings[branch] = next[branch];
+    }
+    salvageSettings.updatedAt = Date.now();
+    const saved = saveSalvageSettings();
+    log("后台更新失败调用救援 " + salvageLabel() + " 来源=" + salvageSource() + (saved ? "" : "（写盘失败，只在内存生效）"));
+    sendJson(res, 200, { ok: true, saved, features: adminFeaturesPayload() });
 }
 
 /** POST /admin/api/alerts/test：用当前 Webhook 发一条测试消息。 */
@@ -7361,6 +7634,12 @@ function sseStart(res) {
     const stopKeepAlive = () => clearInterval(keepAlive);
     res.once("close", stopKeepAlive);
     res.once("finish", stopKeepAlive);
+}
+
+/** 流式的救援标记只能走注释帧：头已经发出去了；客户端解析器会忽略它，人看得见。 */
+function sseNote(res, text) {
+    if (res.writableEnded) return;
+    try { res.write(": " + text + "\n\n"); } catch (_) {}
 }
 
 function sseSend(res, event, data) {
@@ -7988,9 +8267,9 @@ async function handleChatCompletions(req, res) {
 
             }
         }
-        if (shape.salvaged) log("失败调用救援 name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
+        if (shape.salvaged) log("失败调用救援 分支=" + (shape.salvageBranch || "-") + " name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
         const usage = extractUsage(response.raw);
-        annotateRequest(request, { chars: shape.text.length, tokens: usage && usage.outputTokens });
+        annotateRequest(request, { chars: shape.text.length, tokens: usage && usage.outputTokens, salvage: shape.salvageBranch });
         noteUsage(apiKey, usage);
         dumpRaw("json", model, response.raw);
         sendJson(res, 200, {
@@ -8006,7 +8285,7 @@ async function handleChatCompletions(req, res) {
                 }
             ],
             usage: usagePayload(usage)
-        });
+        }, shape.salvageBranch ? { "x-pg-salvaged": shape.salvageBranch } : undefined);
         return;
     }
 
@@ -8090,7 +8369,8 @@ async function handleChatCompletions(req, res) {
 
                 }
             }
-            if (shape.salvaged) log("失败调用救援 name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
+            if (shape.salvaged) log("失败调用救援 分支=" + (shape.salvageBranch || "-") + " name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
+            if (shape.salvageBranch) sseNote(res, "x-pg-salvaged " + shape.salvageBranch);
             let finishReason = "stop";
             if (shape.calls.length > 0) {
                 finishReason = "tool_calls";
@@ -8115,7 +8395,7 @@ async function handleChatCompletions(req, res) {
                 if (step.waitMs > 0) await sleepMs(step.waitMs);
             }
             const usage = extractUsage(response.raw);
-            annotateRequest(request, { chars: shape.text.length, tokens: usage && usage.outputTokens, firstTextAt: fakeFirstAt });
+            annotateRequest(request, { chars: shape.text.length, tokens: usage && usage.outputTokens, firstTextAt: fakeFirstAt, salvage: shape.salvageBranch });
             noteUsage(apiKey, usage);
             sseSend(res, "message", {
                 id,
@@ -8180,6 +8460,7 @@ async function handleChatCompletions(req, res) {
         model,
         requestBody: wire,
         stream: true,
+        route: requestMode,
         excludeKeys,
         onChunk: (chunk) => {
             emitted += 1;
@@ -8256,7 +8537,8 @@ async function handleChatCompletions(req, res) {
             shape = read.shape;
         }
         const full = shape.text;
-        if (shape.salvaged) log("失败调用救援 name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
+        if (shape.salvaged) log("失败调用救援 分支=" + (shape.salvageBranch || "-") + " name=" + shape.salvaged + " chars=" + shape.text.length + " model=" + model);
+        if (shape.salvageBranch) sseNote(res, "x-pg-salvaged " + shape.salvageBranch);
         if (!full) {
 
             // 只调用工具、没有正文的回合不算异常，别把它的 raw 也落盘（Tavern 每轮都会这样）。
@@ -8301,7 +8583,7 @@ async function handleChatCompletions(req, res) {
             });
         }
         const usage = extractUsage(response.raw);
-        annotateRequest(request, { chars: (shape.text || "").length, tokens: usage && usage.outputTokens, firstTextAt });
+        annotateRequest(request, { chars: (shape.text || "").length, tokens: usage && usage.outputTokens, firstTextAt, salvage: shape.salvageBranch });
         noteUsage(apiKey, usage);
         sseSend(res, "message", {
             id,
@@ -8600,11 +8882,13 @@ function start() {
         waaAccountsLoad();
         loadAlertSettings();
         loadKeepaliveSettings();
+        loadSalvageSettings();
         loadWaaModels();
         log("入口：WAA 直连 /v1* · 浏览器执行器 /page/v1*");
         waaStartCookieRotation();
         waaStartAccountProbe();
         waaStartTierProbe();
+        waaStartInboxSync();
         log(`上游模式：WAA 直连（签名器 ${WAA_SIGNER_PATH}，账号 ${WAA_ACCOUNTS_PATH || "未配置"}，代理 ${WAA_PROXY || "直连"}）`);
         log(`执行器接入端点 ws://${config.bindAddr}:${config.port}${WS_PATH}`);
         log(`用户脚本：${config.userscriptPath}${script ? ` (v${script.version})` : "（未找到！请检查 USERSCRIPT_PATH）"}`);

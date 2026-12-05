@@ -94,11 +94,14 @@ code, .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums
 /* ── 配置里的改口令 ── */
 .pwd { display: grid; grid-template-columns: 96px 300px; gap: 7px 14px; align-items: center; padding: 12px 14px 14px; }
 .pwd label { font-size: 11px; color: var(--dim); }
+.pwd label.chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); cursor: pointer; }
+.pwd label.chk input { width: auto; margin: 0; }
 .pwd input {
   background: var(--bg); border: 1px solid var(--line2); color: var(--fg);
   font-family: var(--mono); font-size: 12px; padding: 5px 8px; border-radius: 2px; outline: none;
 }
 .pwd input:focus { border-color: var(--accent); }
+.pwd .chks { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .pwd .actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
 .pwd .actions button { white-space: nowrap; }
 .pwd .hint { color: var(--dim); font-size: 11px; min-height: 14px; }
@@ -120,6 +123,13 @@ code, .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums
 .form #acc-file { display: none; }
 .acts { display: flex; gap: 5px; justify-content: flex-end; }
 .acts button { font-size: 11px; padding: 2px 8px; white-space: nowrap; }
+td select.pool {
+  background: transparent; border: 1px solid transparent; color: var(--dim);
+  font-family: var(--mono); font-size: 11px; padding: 1px 2px; border-radius: 2px;
+  cursor: pointer; max-width: 190px;
+}
+td select.pool:hover { border-color: var(--line2); }
+td select.pool:focus { border-color: var(--accent); outline: none; }
 .warn-t { color: var(--accent); }
 
 button.act {
@@ -294,6 +304,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
     accRename: "",
     alerts: null,
     keepalive: null,
+    features: null,
     fileNote: "",
     importNote: "",
     logSeq: 0,
@@ -612,6 +623,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
         "</td><td class='mono dim'>" + esc(item.key) + "</td><td>" + (item.stream ? "流式" : "整包") +
         "</td><td><span class='flag " + (item.ok ? "ok" : "bad") + "'></span>" + esc(item.status) +
         (item.code ? ' <span class="dimmer">' + esc(item.code) + "</span>" : "") +
+        "</td><td>" + (item.salvage ? '<span class="warn-t">' + esc(item.salvage) + "</span>" : '<span class="dimmer">-</span>') +
         "</td><td class='num'>" + (item.ok ? ms(item.ttftMs) : "-") + "</td><td class='num dim'>" + (item.ok ? ms(item.genMs) : "-") +
         "</td><td class='num'>" + ms(item.ms) + "</td><td class='num dim'>" + (item.tokens || "-") +
         "</td><td class='num'>" + (item.tps ? item.tps.toFixed(1) : "-") +
@@ -622,7 +634,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
     var summary = overall
       ? '<div class="bar"><span class="cnt">近 ' + overall.count + " 条 · 成功 " + overall.okCount + " · 失败 " + overall.failed
         + " · 平均首字 " + ms(overall.avgTtftMs) + " · 平均生成 " + ms(overall.avgGenMs) + " · 平均耗时 " + ms(overall.avgMs)
-        + " · 平均 TPS " + (overall.avgTps ? overall.avgTps.toFixed(1) : "-") + " · tokens " + overall.tokens + "</span></div>"
+        + " · 平均 TPS " + (overall.avgTps ? overall.avgTps.toFixed(1) : "-") + " · tokens " + overall.tokens + " · 救援 " + (overall.salvaged || 0) + "</span></div>"
       : "";
     var modelRows = stats && stats.byModel && stats.byModel.length > 1
       ? stats.byModel.map(function (b) {
@@ -647,7 +659,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
       + modelTable
       + (items.length ? '<div class="bar"><span class="cnt">逐条（最新在上面）</span></div>' : "")
       + (items.length
-        ? '<table><thead><tr><th>时间</th><th>模型</th><th>Key</th><th>方式</th><th>状态</th><th class="r">首字</th><th class="r">生成</th><th class="r">耗时</th><th class="r">tokens</th><th class="r">TPS</th><th class="r">体积</th><th class="r">分片</th></tr></thead><tbody>' + rows + "</tbody></table>"
+        ? '<table><thead><tr><th>时间</th><th>模型</th><th>Key</th><th>方式</th><th>状态</th><th>救援</th><th class="r">首字</th><th class="r">生成</th><th class="r">耗时</th><th class="r">tokens</th><th class="r">TPS</th><th class="r">体积</th><th class="r">分片</th></tr></thead><tbody>' + rows + "</tbody></table>"
         : '<div class="empty">还没有请求记录。只有在有流量时才攒得起来。</div>');
     return panel("请求", body, String(state.requests.length) + " 条");
   }
@@ -713,13 +725,12 @@ td .sub { color: var(--dimmer); font-size: 11px; }
     var err = a.lastError
       ? '<span class="mono dim">' + esc(String(a.lastError).slice(0, 70)) + (a.lastErrorAt ? " · " + ago(Math.round((Date.now() - a.lastErrorAt) / 1000)) + "前" : "") + "</span>"
       : (a.probeStatus === "error" && a.probeError ? '<span class="mono dim">探针：' + esc(String(a.probeError).slice(0, 60)) + "</span>" : '<span class="dimmer">—</span>');
-    var pool = a.shared
-      ? '<span class="dimmer">公共</span>'
-      : '<span class="mono dim">' + esc(a.ownerMask || "私有") + "</span>";
+    var pool = '<select class="pool" data-pool="' + esc(a.id) + '" title="切换归属：公共池或某个 Key 的私有池">'
+      + ownerOptions(a.owner) + "</select>";
     var actions = '<div class="acts">'
       + '<button class="act" data-acc="rename" data-id="' + esc(a.id) + '">改名</button>'
       + (a.active || a.disabled ? "" : '<button class="act" data-acc="activate" data-id="' + esc(a.id) + '">设为当前</button>')
-      + (a.shared ? "" : '<button class="act" data-acc="share" data-id="' + esc(a.id) + '">并入公共池</button>')
+
       + '<button class="act" data-acc="toggle" data-id="' + esc(a.id) + '">' + (a.disabled ? "启用" : "停用") + "</button>"
       + '<button class="act" data-acc="remove" data-id="' + esc(a.id) + '">' + (state.accArm === a.id ? "再点一次" : "删除") + "</button>"
       + "</div>";
@@ -730,11 +741,14 @@ td .sub { color: var(--dimmer); font-size: 11px; }
   }
 
   // 池选择：公共池 + 每个已配置的 Key。
-  function ownerOptions() {
+  function ownerOptions(selected) {
+    var pick = String(selected || "");
     var keys = (state.accounts && state.accounts.keys) || [];
-    var out = '<option value="">公共账号池</option>';
+    var out = '<option value=""' + (pick ? "" : " selected") + ">公共账号池</option>";
     keys.forEach(function (k) {
-      out += '<option value="' + esc(k.hash) + '">' + esc(k.mask || k.hash) + " 的私有池" + "</option>";
+      var hash = String(k.hash || "");
+      out += '<option value="' + esc(hash) + '"' + (hash === pick ? " selected" : "") + ">"
+        + esc(k.mask || hash) + " 的私有池" + "</option>";
     });
     return out;
   }
@@ -1035,7 +1049,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
         : '<span class="flag bad"></span>读取失败')]
     ]);
     var env = '<div class="note">模型清单来自 .env 回落（' + c.envModels.length + " 个）：<span class='mono dim'>" + esc(c.envModels.join(", ")) + "</span></div>";
-    return panel("服务", body) + passwordPanel(c.admin || {}, p) + alertPanel(state.alerts) + keepalivePanel(state.keepalive) + panel("超时", timeouts)
+    return panel("服务", body) + passwordPanel(c.admin || {}, p) + alertPanel(state.alerts) + keepalivePanel(state.keepalive) + featuresPanel(state.features) + panel("超时", timeouts)
       + panel("上限", limits) + panel("文件", paths) + panel("模型", env);
   }
 
@@ -1080,8 +1094,39 @@ td .sub { color: var(--dimmer); font-size: 11px; }
     return panel("续期", rows + form);
   }
 
-  /** 掉号告警：Webhook 落在服务器的 alerts.json 里，页面只显示掩码。 */  /** 掉号告警：Webhook 落在服务器的 alerts.json 里，页面只显示掩码。 */
-  function alertPanel(alerts) {
+/** 失败调用救援：三档各自可关；值落在服务器的 features.json，null=跟随环境变量。 */
+   function featuresPanel(feats) {
+     var v = feats || {};
+     var eff = v.effective || {};
+     var panelVals = v.salvage || {};
+     function box(id, label, on, hint) {
+       return '<label class="chk"><input type="checkbox" id="' + id + '"' + (on ? " checked" : "") + "> " + label
+         + (hint ? ' <span class="dimmer">' + hint + "</span>" : "") + "</label>";
+     }
+     var rows = rowTable([
+       ["生效", [
+         "reply " + (eff.reply ? "开" : "关"),
+         "无工具 " + (eff.notools ? "开" : "关"),
+         "malformed " + (eff.malformed ? "开" : "关")
+       ].join(" · ")],
+       ["来源", v.source === "panel"
+         ? "面板覆盖 " + (v.updatedAt ? '<span class="dimmer">' + ago(Math.round((Date.now() - v.updatedAt) / 1000)) + "前改的</span>" : "")
+         : (v.source === "env" ? '<span class="dimmer">环境变量 PG_SALVAGE_REPLY / _NOTOOLS / _MALFORMED</span>' : '<span class="dimmer">默认全开</span>')],
+       ["文件", v.file ? '<span class="mono dim">' + esc(v.file) + "</span>" : '<span class="dimmer">未配置文件</span>']
+     ]);
+     var form = '<div class="pwd"><div class="chks">'
+       + box("fs-reply", "reply 正文合并", eff.reply !== false, "reply 类工具调用带正文时并进 content")
+       + box("fs-notools", "无工具调用当正文", eff.notools !== false, "客户端没声明工具时，关掉后可能回空正文")
+       + box("fs-malformed", "malformed 捞正文", eff.malformed !== false, "上游回 Malformed function call 时把正文救出来")
+       + "</div>"
+       + '<div class="actions"><button class="act primary" id="btn-fs-save">保存</button>'
+       + '<span class="hint" id="fs-msg">存到服务器上的 features.json（0600），保存即生效；取消勾选=关闭</span></div>'
+       + "</div>";
+     return panel("失败调用救援", rows + form);
+   }
+
+   /** 掉号告警：Webhook 落在服务器的 alerts.json 里，页面只显示掩码。 */
+   function alertPanel(alerts) {
     var a = alerts || {};
     var when = a.updatedAt ? ago(Math.round((Date.now() - a.updatedAt) / 1000)) + "前" : "-";
     var status = a.has
@@ -1189,7 +1234,7 @@ td .sub { color: var(--dimmer); font-size: 11px; }
         })
         .catch(function () { clearAlert.disabled = false; if (msg) msg.textContent = "连不上服务"; });
     };
-    var saveKa = $("btn-ka-save");    var saveKa = $("btn-ka-save");
+    var saveKa = $("btn-ka-save");
     if (saveKa) saveKa.onclick = function () {
       var msg = $("ka-msg");
       var rotate = Number($("ka-rotate").value);
@@ -1208,6 +1253,29 @@ td .sub { color: var(--dimmer); font-size: 11px; }
           });
         })
         .catch(function () { saveKa.disabled = false; msg.textContent = "连不上服务"; });
+    };
+    var saveFs = $("btn-fs-save");
+    if (saveFs) saveFs.onclick = function () {
+      var msg = $("fs-msg");
+      var body = {
+        salvage: {
+          reply: $("fs-reply").checked,
+          notools: $("fs-notools").checked,
+          malformed: $("fs-malformed").checked
+        }
+      };
+      saveFs.disabled = true;
+      request("/admin/api/features", { method: "POST", body: JSON.stringify(body) })
+        .then(function (out) {
+          saveFs.disabled = false;
+          if (!out.ok) { msg.textContent = errorText(out); return; }
+          loadConfig().then(function () {
+            render();
+            var fresh = $("fs-msg");
+            if (fresh) fresh.textContent = "已保存，下一条请求就按新开关走";
+          });
+        })
+        .catch(function () { saveFs.disabled = false; msg.textContent = "连不上服务"; });
     };
     var addAcc = $("btn-acc-add");
     if (addAcc) addAcc.onclick = function () {
@@ -1276,8 +1344,6 @@ td .sub { color: var(--dimmer); font-size: 11px; }
           job = api("/admin/api/accounts/activate", { method: "POST", body: JSON.stringify({ id: id }) });
         } else if (action === "toggle") {
           job = api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, disabled: !item.disabled }) });
-        } else if (action === "share") {
-          job = api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, owner: "" }) });
         } else if (state.accArm !== id) {
           state.accArm = id;
           render();
@@ -1293,6 +1359,21 @@ td .sub { color: var(--dimmer); font-size: 11px; }
           button.disabled = false;
           conn(false, String(error.message || error).slice(0, 40));
         });
+      };
+    });
+    var poolSelects = $("main").querySelectorAll("select[data-pool]");
+    Array.prototype.forEach.call(poolSelects, function (select) {
+      select.onchange = function () {
+        var id = select.getAttribute("data-pool");
+        var owner = select.value;
+        select.disabled = true;
+        api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, owner: owner }) })
+          .then(function () { return loadAccounts(); })
+          .then(function () { render(); })
+          .catch(function (error) {
+            select.disabled = false;
+            conn(false, String(error.message || error).slice(0, 40));
+          });
       };
     });
     var renameInput = $("acc-rename");
@@ -1456,10 +1537,11 @@ td .sub { color: var(--dimmer); font-size: 11px; }
     });
   }
   function loadConfig() {
-    return Promise.all([api("/admin/api/config"), api("/admin/api/alerts"), api("/admin/api/keepalive")]).then(function (out) {
+    return Promise.all([api("/admin/api/config"), api("/admin/api/alerts"), api("/admin/api/keepalive"), api("/admin/api/features")]).then(function (out) {
       state.config = out[0];
       state.alerts = out[1];
       state.keepalive = out[2];
+      state.features = out[3];
     });
   }
   function loadAccounts() {
