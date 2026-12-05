@@ -1,0 +1,1546 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PG Relay 控制台</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #0a0a0b;
+  --panel: #0e0f11;
+  --panel2: #121316;
+  --line: #1b1d21;
+  --line2: #26292e;
+  --fg: #d2d5d9;
+  --dim: #6f747b;
+  --dimmer: #4a4e54;
+  --accent: #b98a3c;
+  --ok: #6f9f74;
+  --bad: #c9564a;
+  --warn: #a8804a;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+code, .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* ── 顶栏 ── */
+#top {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+#top .brand {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  color: var(--fg);
+  padding-right: 14px;
+  border-right: 1px solid var(--line);
+}
+#top .brand b { color: var(--accent); font-weight: 600; }
+#top .facts { display: flex; gap: 16px; flex: 1; min-width: 0; overflow: hidden; }
+#top .fact { display: flex; gap: 6px; align-items: baseline; white-space: nowrap; }
+#top .fact span { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dimmer); }
+#top .fact b { font-family: var(--mono); font-weight: 500; font-size: 11px; color: var(--dim); }
+#top .right { display: flex; align-items: center; gap: 12px; }
+#top .linkbtn {
+  background: none; border: 1px solid var(--line2); color: var(--dim);
+  font-size: 11px; padding: 3px 9px; cursor: pointer; border-radius: 2px;
+  font-family: inherit;
+}
+#top .linkbtn:hover { color: var(--fg); border-color: var(--dimmer); }
+
+.dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--ok); }
+.dot.off { background: var(--dimmer); }
+.dot.bad { background: var(--bad); }
+
+/* ── 登录 ── */
+#gate {
+  max-width: 340px;
+  margin: 96px auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 22px 22px 18px;
+}
+#gate h1 { margin: 0 0 4px; font-size: 13px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 600; }
+#gate p { margin: 0 0 18px; color: var(--dim); font-size: 12px; }
+#gate label { display: block; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dimmer); margin-bottom: 6px; }
+#gate input {
+  width: 100%; background: var(--bg); border: 1px solid var(--line2); color: var(--fg);
+  font-family: var(--mono); font-size: 12px; padding: 7px 9px; border-radius: 2px; outline: none;
+}
+#gate input:focus { border-color: var(--accent); }
+#gate .row { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+#gate .err { color: var(--bad); font-size: 11px; min-height: 14px; }
+
+/* ── 配置里的改口令 ── */
+.pwd { display: grid; grid-template-columns: 96px 300px; gap: 7px 14px; align-items: center; padding: 12px 14px 14px; }
+.pwd label { font-size: 11px; color: var(--dim); }
+.pwd input {
+  background: var(--bg); border: 1px solid var(--line2); color: var(--fg);
+  font-family: var(--mono); font-size: 12px; padding: 5px 8px; border-radius: 2px; outline: none;
+}
+.pwd input:focus { border-color: var(--accent); }
+.pwd .actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+.pwd .actions button { white-space: nowrap; }
+.pwd .hint { color: var(--dim); font-size: 11px; min-height: 14px; }
+
+/* ── 账号表单 ── */
+.form { display: grid; grid-template-columns: 96px minmax(0, 560px); gap: 8px 14px; align-items: start; padding: 12px 14px 14px; }
+.form label { font-size: 11px; color: var(--dim); padding-top: 5px; }
+.form label.wide { grid-column: 1 / -1; padding-top: 2px; color: var(--dimmer); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
+.form input, .form textarea, .form select {
+  background: var(--bg); border: 1px solid var(--line2); color: var(--fg);
+  font-family: var(--mono); font-size: 11px; padding: 5px 8px; border-radius: 2px; outline: none;
+  width: 100%; box-sizing: border-box;
+}
+.form textarea { grid-column: 1 / -1; height: 88px; resize: vertical; line-height: 1.5; }
+.form input:focus, .form textarea:focus, .form select:focus { border-color: var(--accent); }
+.form .actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+.form .actions label { padding-top: 0; }
+.form .hint { color: var(--dim); font-size: 11px; min-height: 14px; }
+.form #acc-file { display: none; }
+.acts { display: flex; gap: 5px; justify-content: flex-end; }
+.acts button { font-size: 11px; padding: 2px 8px; white-space: nowrap; }
+.warn-t { color: var(--accent); }
+
+button.act {
+  background: var(--panel2); border: 1px solid var(--line2); color: var(--fg);
+  font: inherit; font-size: 12px; padding: 5px 12px; cursor: pointer; border-radius: 2px;
+}
+button.act:hover { border-color: var(--dimmer); }
+button.act.primary { border-color: var(--accent); color: var(--accent); }
+
+/* ── 骨架 ── */
+#app { display: flex; min-height: calc(100% - 44px); }
+#nav {
+  width: 172px;
+  flex: 0 0 172px;
+  border-right: 1px solid var(--line);
+  padding: 10px 0;
+  background: var(--panel);
+}
+#nav button {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; background: none; border: 0; border-left: 2px solid transparent;
+  color: var(--dim); font: inherit; font-size: 12px; text-align: left;
+  padding: 6px 12px; cursor: pointer;
+}
+#nav button:hover { color: var(--fg); background: #101113; }
+#nav button.on { color: var(--fg); border-left-color: var(--accent); background: #101113; }
+#nav button i { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--dimmer); }
+#nav button.on i { color: var(--accent); }
+#nav .sep { margin: 8px 12px; border-top: 1px solid var(--line); }
+
+#main { flex: 1; min-width: 0; padding: 14px 16px 40px; }
+
+/* ── 面板与表格 ── */
+.panel { border: 1px solid var(--line); background: var(--panel); margin-bottom: 14px; }
+.panel > h2 {
+  margin: 0; padding: 6px 10px; font-size: 10px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim);
+  border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center;
+}
+.panel > h2 em { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--dimmer); letter-spacing: 0; text-transform: none; }
+.panel .body { padding: 0; }
+.panel .note { padding: 8px 10px; color: var(--dimmer); font-size: 11px; }
+
+table { width: 100%; border-collapse: collapse; }
+th {
+  text-align: left; font-size: 10px; font-weight: 600; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--dimmer); padding: 5px 10px;
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+td { padding: 4px 10px; border-bottom: 1px solid #141518; font-size: 12px; vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: #101113; }
+td.r, th.r { text-align: right; }
+td.num { text-align: right; }
+td.k { color: var(--dim); width: 168px; white-space: nowrap; }
+td .sub { color: var(--dimmer); font-size: 11px; }
+.wrap { word-break: break-all; }
+
+.flag { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
+.flag.ok { background: var(--ok); }
+.flag.bad { background: var(--bad); }
+.flag.warn { background: var(--warn); }
+.flag.idle { background: var(--dimmer); }
+.ok-t { color: var(--ok); }
+.bad-t { color: var(--bad); }
+.warn-t { color: var(--warn); }
+.dim { color: var(--dim); }
+.dimmer { color: var(--dimmer); }
+.accent { color: var(--accent); }
+
+/* ── 工具条 ── */
+.bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--panel2);
+}
+.bar input[type=text], .bar select {
+  background: var(--bg); border: 1px solid var(--line2); color: var(--fg);
+  font: inherit; font-size: 12px; padding: 4px 8px; border-radius: 2px; outline: none;
+}
+.bar input[type=text] { width: 220px; }
+.bar input[type=text]:focus, .bar select:focus { border-color: var(--accent); }
+.bar .spacer { flex: 1; }
+.bar .cnt { font-family: var(--mono); font-size: 11px; color: var(--dimmer); }
+.bar label.chk { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.form .actions label.chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); cursor: pointer; }
+.form .actions label.chk input { width: auto; margin: 0; }
+
+/* ── 日志 ── */
+#logs { font-family: var(--mono); font-size: 11.5px; line-height: 1.55; padding: 0; }
+#logs .row { display: flex; gap: 10px; padding: 0 10px; border-bottom: 1px solid #101113; }
+#logs .row:hover { background: #101113; }
+#logs .seq { color: var(--dimmer); width: 46px; flex: 0 0 46px; text-align: right; }
+#logs .ts { color: var(--dimmer); width: 74px; flex: 0 0 74px; }
+#logs .tx { flex: 1; word-break: break-all; white-space: pre-wrap; }
+#logs .row.bad .tx { color: #d98a80; }
+#logs .row.warn .tx { color: #cfa96a; }
+
+.grid-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0; }
+.grid-models div {
+  font-family: var(--mono); font-size: 11.5px; color: var(--dim);
+  padding: 3px 10px; border-bottom: 1px solid #101113;
+}
+
+.empty { padding: 18px 10px; color: var(--dimmer); font-size: 12px; }
+.foot { color: var(--dimmer); font-size: 11px; padding: 6px 2px; }
+</style>
+</head>
+<body>
+
+<div id="top">
+  <div class="brand">PG<b>·</b>RELAY</div>
+  <div class="facts" id="facts"></div>
+  <div class="right">
+    <span class="dim" id="conn"><span class="dot off"></span>未连接</span>
+    <label class="chk" style="font-size:11px;color:#6f747b;display:flex;align-items:center;gap:5px;cursor:pointer">
+      <input type="checkbox" id="auto" checked> 自动刷新
+    </label>
+    <button class="linkbtn" id="btn-refresh">刷新</button>
+    <button class="linkbtn" id="btn-logout" style="display:none">退出</button>
+  </div>
+</div>
+
+<div id="gate">
+  <h1>控制台</h1>
+  <p>需要后台口令。口令换的是一个 12 小时的会话 Cookie，页面里不留明文。</p>
+  <label for="password">口令</label>
+  <input id="password" type="password" autocomplete="current-password" spellcheck="false" placeholder="••••••••">
+  <div class="row">
+    <button class="act primary" id="btn-enter">进入</button>
+    <span class="err" id="gate-err"></span>
+  </div>
+</div>
+
+<div id="app" style="display:none">
+  <nav id="nav"></nav>
+  <section id="main"></section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var NAV = [
+    { id: "overview", label: "概览" },
+    { id: "requests", label: "请求" },
+    { id: "errors", label: "错误" },
+    { id: "pool", label: "账号池" },
+    { id: "accounts", label: "上游账号" },
+    { id: "keys", label: "API Key" },
+    { id: "models", label: "模型" },
+    { id: "logs", label: "日志" },
+    { id: "config", label: "配置" }
+  ];
+
+  var state = {
+    ready: false,
+    view: "overview",
+    timer: null,
+    overview: null,
+    requests: [],
+    reqStats: null,
+    errors: [],
+    accounts: null,
+    keys: null,
+    keyArm: "",
+    keyNote: "",
+    keyNew: null,
+    keyPubNew: "",
+    keyPubNote: "",
+    accArm: "",
+    accNote: "",
+    accRename: "",
+    alerts: null,
+    keepalive: null,
+    fileNote: "",
+    importNote: "",
+    logSeq: 0,
+    logLines: [],
+    logPaused: false,
+    filters: { requests: "", reqStatus: "all", errors: "", logs: "" }
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  /* ── 时间格式 ── */
+  function pad(n) { return n < 10 ? "0" + n : String(n); }
+  function clock(iso) {
+    if (!iso) return "-";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "-";
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+  function dateTime(ms) {
+    if (!ms) return "-";
+    var d = new Date(ms);
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+      pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function ago(seconds) {
+    var s = Math.max(0, Math.round(seconds || 0));
+    if (s < 60) return s + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m" + pad(s % 60) + "s";
+    if (s < 86400) return Math.floor(s / 3600) + "h" + pad(Math.floor((s % 3600) / 60)) + "m";
+    return Math.floor(s / 86400) + "d" + pad(Math.floor((s % 86400) / 3600)) + "h";
+  }
+  function ms(v) {
+    if (!v && v !== 0) return "-";
+    if (v < 1000) return Math.round(v) + "ms";
+    return (v / 1000).toFixed(v < 10000 ? 2 : 1) + "s";
+  }
+  function bytes(v) {
+    if (!v) return "-";
+    if (v < 1024) return v + "B";
+    if (v < 1048576) return (v / 1024).toFixed(1) + "K";
+    return (v / 1048576).toFixed(1) + "M";
+  }
+
+  /* ── HTTP ── */
+  /** 页面被反代挂在子路径下（例如 /pg/admin）时，接口要跟着走，不能写死站根。 */
+  var BASE = location.pathname.replace(/\/+$/, "");
+  function request(path, options) {
+    var opts = options || {};
+    var headers = {};
+    if (opts.body) headers["content-type"] = "application/json";
+    return fetch(BASE + String(path).replace(/^\/admin/, ""), {
+      method: opts.method || "GET",
+      headers: headers,
+      cache: "no-store",
+      credentials: "same-origin",
+      body: opts.body
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        return { status: res.status, ok: res.ok, data: data || {} };
+      });
+    });
+  }
+
+  function errorText(out) {
+    var e = out && out.data && out.data.error;
+    if (e && e.message) return String(e.message);
+    return "请求失败（" + (out ? out.status : "?") + "）";
+  }
+
+  function api(path, options) {
+    return request(path, options).then(function (out) {
+      if (out.ok) return out.data;
+      if (out.status === 401) { logout("会话已过期，请重新输入口令"); throw new Error("unauthorized"); }
+      throw new Error(errorText(out));
+    });
+  }
+
+  function conn(ok, text) {
+    var el = $("conn");
+    el.innerHTML = '<span class="dot ' + (ok ? "on" : "off") + '"></span>' + esc(text);
+    el.style.color = ok ? "#6f9f74" : "#6f747b";
+  }
+
+  /* ── 登录 ── */
+  function enter(password) {
+    $("gate-err").textContent = "";
+    request("/admin/api/login", { method: "POST", body: JSON.stringify({ password: password }) })
+      .then(function (out) {
+        if (!out.ok) {
+          $("gate-err").textContent = errorText(out);
+          $("password").select();
+          return;
+        }
+        $("password").value = "";
+        open();
+      })
+      .catch(function () { $("gate-err").textContent = "连不上服务"; });
+  }
+
+  /** 会话已建立，拉首屏数据并展开界面。 */
+  function open() {
+    api("/admin/api/overview").then(function (data) {
+      $("gate").style.display = "none";
+      $("app").style.display = "flex";
+      $("btn-logout").style.display = "";
+      $("gate-err").textContent = "";
+      state.ready = true;
+      state.overview = data;
+      paintFacts();
+      conn(true, "已连接");
+      renderNav();
+      render();
+      schedule();
+    }).catch(function (error) {
+      $("gate-err").textContent = String(error.message || error).slice(0, 120);
+    });
+  }
+
+  function logout(message) {
+    var wasReady = state.ready;
+    state.ready = false;
+    if (wasReady) request("/admin/api/logout", { method: "POST" }).catch(function () {});
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    $("app").style.display = "none";
+    $("gate").style.display = "block";
+    $("btn-logout").style.display = "none";
+    $("gate-err").textContent = message || "";
+    conn(false, "未连接");
+  }
+
+  /* ── 顶栏事实 ── */
+  function paintFacts() {
+    var data = state.overview;
+    if (!data) return;
+    var up = data.upstream || {};
+    var tr = data.traffic || {};
+    var pool = data.pool || {};
+    var facts = [
+      ["ver", (data.server && data.server.version) || "-"],
+      ["uptime", ago(data.server && data.server.uptimeSeconds)],
+      ["mode", up.mode === "waa" ? "WAA" : "PAGE"],
+      ["signer", up.signerReady ? "ready" : "down"],
+      ["cookies", up.cookies || 0],
+      ["acc", (up.accounts && up.accounts.count) || 0],
+      ["exec", (data.executors || []).length],
+      ["pending", tr.pending || 0],
+      ["served", tr.served || 0],
+      ["failed", tr.failed || 0],
+      ["pool", (pool.members || []).length]
+    ];
+    $("facts").innerHTML = facts.map(function (item) {
+      var cls = "";
+      if (item[0] === "failed" && item[1] > 0) cls = " style='color:#c9564a'";
+      if (item[0] === "signer") cls = " style='color:" + (up.signerReady ? "#6f9f74" : "#c9564a") + "'";
+      return '<div class="fact"><span>' + esc(item[0]) + "</span><b" + cls + ">" + esc(item[1]) + "</b></div>";
+    }).join("");
+  }
+
+  /* ── 导航 ── */
+  function renderNav() {
+    var counts = {
+      requests: state.requests.length || (state.overview && state.overview.traffic.requestsBuffered) || 0,
+      errors: state.errors.length || (state.overview && state.overview.traffic.errorsBuffered) || 0,
+      accounts: (state.accounts && (state.accounts.items || []).length) || 0,
+      keys: (state.keys && (state.keys.items || []).length) || 0,
+      models: (state.overview && state.overview.models && state.overview.models.count) || 0,
+      logs: state.logLines.length || 0
+    };
+    $("nav").innerHTML = NAV.map(function (item) {
+      var count = counts[item.id];
+      return '<button data-view="' + item.id + '" class="' + (state.view === item.id ? "on" : "") + '">' +
+        "<span>" + esc(item.label) + "</span><i>" + (count ? count : "") + "</i></button>";
+    }).join("");
+  }
+
+  /* ── 渲染分派 ── */
+  function render() {
+    var main = $("main");
+    var scroll = window.scrollY;
+    if (state.view === "overview") main.innerHTML = viewOverview();
+    else if (state.view === "requests") main.innerHTML = viewRequests();
+    else if (state.view === "errors") main.innerHTML = viewErrors();
+    else if (state.view === "pool") main.innerHTML = viewPool();
+    else if (state.view === "accounts") main.innerHTML = viewAccounts();
+    else if (state.view === "keys") main.innerHTML = viewKeys();
+    else if (state.view === "models") main.innerHTML = viewModels();
+    else if (state.view === "logs") main.innerHTML = viewLogs();
+    else main.innerHTML = viewConfig();
+    bindBars();
+    if (state.view === "logs" && !state.logPaused) {
+      var box = $("logs");
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+    window.scrollTo(0, scroll);
+    renderNav();
+  }
+
+  function viewOverview() {
+    var data = state.overview;
+    if (!data) return '<div class="empty">正在读取…</div>';
+    var s = data.server || {}, up = data.upstream || {}, tr = data.traffic || {};
+    var md = data.models || {}, pool = data.pool || {};
+
+    var server = rowTable([
+      ["版本", esc(s.version || "-")],
+      ["运行时长", ago(s.uptimeSeconds) + ' <span class="dimmer">启动于 ' + dateTime(s.startedAt) + "</span>"],
+      ["进程", esc(s.node || "-") + ' <span class="dimmer">RSS ' + (s.rssMb || 0) + " MB</span>"]
+    ]);
+
+    var upstream = rowTable([
+      ["模式", up.mode === "waa" ? '<span class="flag ok"></span>WAA 直连（签名器 + Cookie，不经浏览器）' : '<span class="flag warn"></span>页面模式（转发给浏览器执行器）'],
+      ["签名器", up.signerReady
+        ? '<span class="flag ok"></span>就绪 <span class="dimmer">重启 ' + (up.signerRestarts || 0) + " 次</span>"
+        : '<span class="flag bad"></span>未就绪 <span class="dimmer">重启 ' + (up.signerRestarts || 0) + " 次</span>"],
+      ["上游账号", (function () {
+        var acc = up.accounts || {};
+        return (acc.count || 0) + " 个 <span class=\"dimmer\">可用 " + (acc.usable || 0) + " · 冷却 " + (acc.blocked || 0)
+          + " · 公共 " + (acc.sharedCount || 0) + " · 私有 " + (acc.privateCount || 0)
+          + (acc.invalid ? ' · <span class="bad-t">失效 ' + acc.invalid + "</span>" : "")
+          + (acc.activeLabel ? " · 公共池当前 " + esc(acc.activeLabel) : "") + "</span>";
+      })()],
+      ["入口", "WAA 直连 <span class=\"dimmer\">/v1</span> · 浏览器执行器 <span class=\"dimmer\">/page/v1</span> · 在线执行器 " + (up.executorsOnline || 0) + " 个"],
+      ["续期 / 探针", (function () {
+        var acc = up.accounts || {};
+        return (acc.rotateMinutes || 0) + " 分钟检查一次续期 <span class=\"dimmer\">· 同一个号最少间隔 "
+          + (acc.rotateMinAgeMinutes || 0) + " 分钟才写 · 限流后停 " + (acc.rotateBackoffMinutes || 0) + " 分钟 · "
+          + (acc.probeMinutes || 0) + " 分钟探一次登录态 · " + (acc.tierHours || 0) + " 小时查一次订阅等级</span>";
+      })()],
+      ["掉号告警", (function () {
+        var al = up.alerts || {};
+        var down = Array.isArray(al.down) ? al.down : [];
+        if (!al.webhook) return '<span class="dimmer">未配置 Webhook，只在日志里记</span>';
+        return down.length
+          ? '<span class="flag bad"></span>有池空了：' + esc(down.join("、")) + ' <span class="dimmer">· 每 ' + (al.repeatMinutes || 0) + " 分钟提醒一次</span>"
+          : '<span class="flag ok"></span>都可用 <span class="dimmer">· 每 ' + (al.repeatMinutes || 0) + " 分钟提醒一次</span>";
+      })()],
+      ["Cookie", (up.cookies || 0) + ' 条 <span class="dimmer">载入于 ' + dateTime(up.cookiesLoadedAt) + "</span>"],
+      ["出口代理", up.proxyConfigured ? "已配置" : '<span class="dimmer">未配置</span>'],
+      ["模型清单文件", up.modelsFromFile ? "已加载" : '<span class="dimmer">未加载（用 .env 回落）</span>']
+    ]);
+
+    var traffic = rowTable([
+      ["进行中", String(tr.pending || 0)],
+      ["累计成功 / 失败", '<span class="ok-t">' + (tr.served || 0) + '</span> / <span class="' + (tr.failed ? "bad-t" : "dimmer") + '">' + (tr.failed || 0) + "</span>"],
+      ["最近一分钟", '<span class="ok-t">' + (tr.lastMinuteServed || 0) + '</span> 成功 / <span class="' + (tr.lastMinuteFailed ? "bad-t" : "dimmer") + '">' + (tr.lastMinuteFailed || 0) + " 失败</span>"],
+      ["缓冲", "请求 " + (tr.requestsBuffered || 0) + "（丢弃 " + (tr.requestsDropped || 0) + "）· 错误 " + (tr.errorsBuffered || 0) + "（丢弃 " + (tr.errorsDropped || 0) + "）"]
+    ]);
+
+    var execs = (data.executors || []);
+    var execTable = execs.length
+      ? '<table><thead><tr><th>Key</th><th>类型</th><th>客户端</th><th class="r">在线</th><th class="r">成功</th><th class="r">失败</th><th>账号</th></tr></thead><tbody>'
+        + execs.map(function (e) {
+          var acc = Array.isArray(e.accounts) ? e.accounts.join(", ") : (e.accounts == null ? "-" : String(e.accounts));
+          return "<tr><td class='mono'>" + esc(e.apiKey) + "</td><td>" + esc(e.kind || "page") + "</td><td class='mono dim'>" + esc(e.clientVersion || "-") +
+            "</td><td class='num'>" + ago(e.connectedSeconds) + "</td><td class='num ok-t'>" + (e.requestsServed || 0) +
+            "</td><td class='num " + (e.requestsFailed ? "bad-t" : "dimmer") + "'>" + (e.requestsFailed || 0) +
+            "</td><td class='mono dim'>" + esc(acc) + "</td></tr>";
+        }).join("") + "</tbody></table>"
+      : '<div class="empty">没有在线执行器。</div>';
+
+    var members = (pool.members || []);
+    var poolTable = members.length
+      ? '<table><thead><tr><th>Key</th><th>封禁</th></tr></thead><tbody>' + members.map(function (m) {
+        var blocks = (m.blocks || []).map(function (b) {
+          return '<span class="flag ' + (b.kind === "quota" ? "warn" : "bad") + '"></span>' + esc(b.model) + " " + esc(b.kind) + " <span class='dimmer'>" + ago(b.secondsLeft) + " 后恢复</span>";
+        }).join("<br>");
+        return "<tr><td class='mono'>" + esc(m.apiKey) + "</td><td>" + (blocks || '<span class="dimmer">—</span>') + "</td></tr>";
+      }).join("") + "</tbody></table>"
+      : '<div class="empty">池里没有成员。</div>';
+
+    var models = rowTable([
+      ["可用模型", (md.count || 0) + ' <span class="dimmer">来源 ' + (md.origin === "executor" ? "执行器上报" : ".env") + "</span>"],
+      ["上报", (md.reports || 0) + " 份" + (md.updatedAt
+        ? ' <span class="dimmer">更新于 ' + dateTime(md.updatedAt) + "（" + ago(Math.round((Date.now() - md.updatedAt) / 1000)) + "前）</span>"
+        : "")]
+    ]);
+
+    return panel("服务", server)
+      + panel("上游", upstream)
+      + panel("流量", traffic)
+      + panel("执行器", execTable, String(execs.length) + " 条连接")
+      + panel("账号池", '<div class="bar"><span class="cnt">启用 ' + (pool.enabled ? "是" : "否") + " · 最大尝试 " + (pool.maxAttempts || 0) + "</span></div>" + poolTable)
+      + panel("模型", models);
+  }
+
+  function rowTable(rows) {
+    return "<table><tbody>" + rows.map(function (r) {
+      return "<tr><td class='k'>" + r[0] + "</td><td>" + r[1] + "</td></tr>";
+    }).join("") + "</tbody></table>";
+  }
+
+  function panel(title, body, note) {
+    return '<section class="panel"><h2>' + esc(title) + (note ? "<em>" + esc(note) + "</em>" : "") + "</h2>" + body + "</section>";
+  }
+
+  /* ── 请求 ── */
+  function matchText(hay, needle) {
+    if (!needle) return true;
+    var s = String(hay == null ? "" : hay).toLowerCase();
+    return s.indexOf(needle.toLowerCase()) >= 0;
+  }
+
+  function viewRequests() {
+    var items = state.requests.filter(function (item) {
+      if (state.filters.reqStatus === "ok" && !item.ok) return false;
+      if (state.filters.reqStatus === "fail" && item.ok) return false;
+      return matchText(item.model + " " + item.key + " " + item.code, state.filters.requests);
+    });
+    var rows = items.map(function (item) {
+      return "<tr><td class='mono dim'>" + esc(clock(item.at)) + "</td><td class='mono'>" + esc(item.model || "-") +
+        "</td><td class='mono dim'>" + esc(item.key) + "</td><td>" + (item.stream ? "流式" : "整包") +
+        "</td><td><span class='flag " + (item.ok ? "ok" : "bad") + "'></span>" + esc(item.status) +
+        (item.code ? ' <span class="dimmer">' + esc(item.code) + "</span>" : "") +
+        "</td><td class='num'>" + (item.ok ? ms(item.ttftMs) : "-") + "</td><td class='num dim'>" + (item.ok ? ms(item.genMs) : "-") +
+        "</td><td class='num'>" + ms(item.ms) + "</td><td class='num dim'>" + (item.tokens || "-") +
+        "</td><td class='num'>" + (item.tps ? item.tps.toFixed(1) : "-") +
+        "</td><td class='num'>" + bytes(item.bytes) + "</td><td class='num dim'>" + (item.chunks || 0) + "</td></tr>";
+    }).join("");
+    var stats = state.reqStats;
+    var overall = stats && stats.overall;
+    var summary = overall
+      ? '<div class="bar"><span class="cnt">近 ' + overall.count + " 条 · 成功 " + overall.okCount + " · 失败 " + overall.failed
+        + " · 平均首字 " + ms(overall.avgTtftMs) + " · 平均生成 " + ms(overall.avgGenMs) + " · 平均耗时 " + ms(overall.avgMs)
+        + " · 平均 TPS " + (overall.avgTps ? overall.avgTps.toFixed(1) : "-") + " · tokens " + overall.tokens + "</span></div>"
+      : "";
+    var modelRows = stats && stats.byModel && stats.byModel.length > 1
+      ? stats.byModel.map(function (b) {
+        return "<tr><td class='mono'>" + esc(b.model) + "</td><td class='num'>" + b.count + "</td><td class='num dim'>" + b.failed +
+          "</td><td class='num'>" + ms(b.avgTtftMs) + "</td><td class='num dim'>" + ms(b.avgGenMs) + "</td><td class='num'>" + ms(b.avgMs) +
+          "</td><td class='num'>" + (b.avgTps ? b.avgTps.toFixed(1) : "-") + "</td><td class='num dim'>" + b.tokens + "</td></tr>";
+      }).join("")
+      : "";
+    var modelTable = modelRows
+      ? '<div class="bar"><span class="cnt">按模型平均（近 ' + stats.window + ' 条里同一模型各自算）</span></div>'
+        + '<table><thead><tr><th>模型</th><th class="r">条数</th><th class="r">失败</th><th class="r">平均首字</th><th class="r">平均生成</th><th class="r">平均耗时</th><th class="r">平均 TPS</th><th class="r">tokens</th></tr></thead><tbody>' + modelRows + "</tbody></table>"
+      : "";
+    var body = '<div class="bar">'
+      + '<input type="text" id="f-req" placeholder="按模型 / Key / 错误码过滤" value="' + esc(state.filters.requests) + '">'
+      + '<select id="f-req-status">'
+      + '<option value="all"' + (state.filters.reqStatus === "all" ? " selected" : "") + ">全部</option>"
+      + '<option value="ok"' + (state.filters.reqStatus === "ok" ? " selected" : "") + ">成功</option>"
+      + '<option value="fail"' + (state.filters.reqStatus === "fail" ? " selected" : "") + ">失败</option>"
+      + "</select>"
+      + '<span class="spacer"></span><span class="cnt">' + items.length + " / " + state.requests.length + " 条 · 只留元信息</span></div>"
+      + summary
+      + modelTable
+      + (items.length ? '<div class="bar"><span class="cnt">逐条（最新在上面）</span></div>' : "")
+      + (items.length
+        ? '<table><thead><tr><th>时间</th><th>模型</th><th>Key</th><th>方式</th><th>状态</th><th class="r">首字</th><th class="r">生成</th><th class="r">耗时</th><th class="r">tokens</th><th class="r">TPS</th><th class="r">体积</th><th class="r">分片</th></tr></thead><tbody>' + rows + "</tbody></table>"
+        : '<div class="empty">还没有请求记录。只有在有流量时才攒得起来。</div>');
+    return panel("请求", body, String(state.requests.length) + " 条");
+  }
+
+  /* ── 错误 ── */
+  function viewErrors() {
+    var items = state.errors.filter(function (item) {
+      return matchText(item.model + " " + item.key + " " + item.code + " " + item.message + " " + item.status, state.filters.errors);
+    });
+    var rows = items.map(function (item) {
+      return "<tr><td class='mono dim'>" + esc(clock(item.at)) + "</td><td><span class='flag bad'></span>" + esc(item.status) +
+        "</td><td class='mono'>" + esc(item.code || "-") + "</td><td class='mono'>" + esc(item.model || "-") +
+        "</td><td class='mono dim'>" + esc(item.key || "-") + "</td><td class='num'>" + ms(item.durationMs) +
+        "</td><td class='wrap dim'>" + esc(item.message) + "</td></tr>";
+    }).join("");
+    var body = '<div class="bar">'
+      + '<input type="text" id="f-err" placeholder="按错误码 / 模型 / 文本过滤" value="' + esc(state.filters.errors) + '">'
+      + '<span class="spacer"></span><span class="cnt">' + items.length + " / " + state.errors.length + " 条</span></div>"
+      + (items.length
+        ? '<table><thead><tr><th>时间</th><th>状态</th><th>错误码</th><th>模型</th><th>Key</th><th class="r">耗时</th><th>说明</th></tr></thead><tbody>' + rows + "</tbody></table>"
+        : '<div class="empty">没有报错。顺手，也可能是没人用。</div>');
+    return panel("错误", body, String(state.errors.length) + " 条");
+  }
+
+  /* ── 账号池 ── */
+  function viewPool() {
+    var pool = (state.overview && state.overview.pool) || { members: [] };
+    var members = pool.members || [];
+    var body = '<div class="bar"><span class="cnt">启用 ' + (pool.enabled ? "是" : "否") + " · 最大尝试 " + (pool.maxAttempts || 0) + "</span></div>"
+      + (members.length
+        ? '<table><thead><tr><th>Key</th><th class="r">封禁项</th><th>明细</th></tr></thead><tbody>' + members.map(function (m) {
+          var blocks = m.blocks || [];
+          var detail = blocks.length
+            ? blocks.map(function (b) {
+              return '<span class="flag ' + (b.kind === "quota" ? "warn" : "bad") + '"></span>' + esc(b.model) +
+                ' <span class="dimmer">' + esc(b.kind) + " · " + ago(b.secondsLeft) + " 后恢复</span>";
+            }).join("<br>")
+            : '<span class="dimmer">健康</span>';
+          return "<tr><td class='mono'>" + esc(m.apiKey) + "</td><td class='num'>" + blocks.length + "</td><td>" + detail + "</td></tr>";
+        }).join("") + "</tbody></table>"
+        : '<div class="empty">池里没有成员。WAA 模式下账号池不参与调度。</div>');
+    return panel("账号池", body, String(members.length) + " 个成员")
+      + panel("说明", '<div class="note">这里是页面模式下按 API Key 记的封禁，WAA 直连不用它；WAA 的账号冷却在「上游账号」里看。</div>');
+  }
+
+  /* ── 上游账号（WAA 多号） ── */
+  function accountRow(a) {
+    var flags = [];
+    if (a.active) flags.push('<span class="flag ok"></span>当前');
+    if (a.disabled) flags.push('<span class="flag bad"></span>停用');
+    if (a.sessionInvalidAt) flags.push('<span class="flag bad"></span>登录态失效 <span class="dimmer">' + ago(Math.round((Date.now() - a.sessionInvalidAt) / 1000)) + "前</span>");
+    if (a.tier) flags.push('<span class="dimmer">' + esc(a.tier) + "</span>");
+    if (!a.hasRotateSeed) flags.push('<span class="flag warn"></span>Cookie 不全 <span class="dimmer">缺 LSID，续期换不到会话票</span>');
+    if (a.rotateAttempts) flags.push('<span class="dimmer">续期 ' + a.rotateAttempts + " · 改 " + (a.rotateChanged || 0) + " 条 · PSIDTS " + (a.psidtsHits || 0) + "</span>");
+    (a.blocks || []).forEach(function (b) {
+      flags.push('<span class="flag ' + (b.kind === "quota" ? "warn" : "bad") + '"></span>'
+        + (b.kind === "quota" ? "额度 " + esc(b.scope) : "无权限") + " " + ago(b.secondsLeft));
+    });
+    if (!flags.length) flags.push('<span class="flag ok"></span>可用');
+    var flagHtml = flags.join(" ");
+    var cookie = a.cookieCount + ' <span class="dimmer">' + (a.hasPsid ? "PSID" : '<span class="bad-t">无 PSID</span>')
+      + (a.hasSapisid ? " · SAPISID" : "") + "</span>";
+    var err = a.lastError
+      ? '<span class="mono dim">' + esc(String(a.lastError).slice(0, 70)) + (a.lastErrorAt ? " · " + ago(Math.round((Date.now() - a.lastErrorAt) / 1000)) + "前" : "") + "</span>"
+      : (a.probeStatus === "error" && a.probeError ? '<span class="mono dim">探针：' + esc(String(a.probeError).slice(0, 60)) + "</span>" : '<span class="dimmer">—</span>');
+    var pool = a.shared
+      ? '<span class="dimmer">公共</span>'
+      : '<span class="mono dim">' + esc(a.ownerMask || "私有") + "</span>";
+    var actions = '<div class="acts">'
+      + '<button class="act" data-acc="rename" data-id="' + esc(a.id) + '">改名</button>'
+      + (a.active || a.disabled ? "" : '<button class="act" data-acc="activate" data-id="' + esc(a.id) + '">设为当前</button>')
+      + (a.shared ? "" : '<button class="act" data-acc="share" data-id="' + esc(a.id) + '">并入公共池</button>')
+      + '<button class="act" data-acc="toggle" data-id="' + esc(a.id) + '">' + (a.disabled ? "启用" : "停用") + "</button>"
+      + '<button class="act" data-acc="remove" data-id="' + esc(a.id) + '">' + (state.accArm === a.id ? "再点一次" : "删除") + "</button>"
+      + "</div>";
+    return "<tr><td>" + esc(a.label) + "</td><td>" + pool + "</td><td class='mono dim'>" + esc(a.email || "-") + "</td>"
+      + "<td class='num'>" + cookie + "</td><td>" + flagHtml + "</td>"
+      + "<td class='num'><span class='ok-t'>" + (a.served || 0) + "</span> / <span class='" + (a.failed ? "bad-t" : "dimmer") + "'>" + (a.failed || 0) + "</span></td>"
+      + "<td>" + err + "</td><td class='r'>" + actions + "</td></tr>";
+  }
+
+  // 池选择：公共池 + 每个已配置的 Key。
+  function ownerOptions() {
+    var keys = (state.accounts && state.accounts.keys) || [];
+    var out = '<option value="">公共账号池</option>';
+    keys.forEach(function (k) {
+      out += '<option value="' + esc(k.hash) + '">' + esc(k.mask || k.hash) + " 的私有池" + "</option>";
+    });
+    return out;
+  }
+
+  function accountForm() {
+    return '<div class="form">'
+      + '<label for="acc-label">标签</label><input id="acc-label" type="text" placeholder="主号" spellcheck="false">'
+      + '<label for="acc-email">邮箱</label><input id="acc-email" type="text" placeholder="可选" spellcheck="false">'
+      + '<label for="acc-owner">归属</label><select id="acc-owner">' + ownerOptions() + "</select>"
+      + '<label class="wide" for="acc-cookies">Cookie：Cookie-Editor 导出的 JSON，或一整条 Cookie 头</label>'
+      + '<textarea id="acc-cookies" spellcheck="false" placeholder="__Secure-1PSID=…; __Secure-3PSID=…; SAPISID=…"></textarea>'
+      + '<div class="actions"><button class="act primary" id="btn-acc-add">添加</button>'
+      + '<span class="hint' + (state.accNote ? " ok-t" : "") + '" id="acc-msg">' + esc(state.accNote || "从 accounts.google.com 页面用 Cookie-Editor 导出（aistudio 页面导的没有 LSID，续期换不到会话票）。") + "</span></div>"
+      + '<label for="acc-file">上传文件</label>'
+      + '<div class="actions"><input id="acc-file" type="file" accept=".json,.txt,application/json,text/plain" multiple>'
+      + '<button class="act" id="btn-acc-file">选择文件…</button>'
+      + '<span class="hint' + (state.fileNote ? " ok-t" : "") + '" id="acc-file-msg">' + esc(state.fileNote || "Cookie-Editor 导出的 .json 或 .txt：一个文件一个账号，文件名当标签，多个一起选也行。") + "</span></div>"
+      + "</div>";
+  }
+
+  function readTextFile(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || "")); };
+      reader.onerror = function () { reject(new Error("读取失败")); };
+      reader.readAsText(file);
+    });
+  }
+
+  // 一个文件一个账号：文件名去掉扩展名当标签，内容原样交给 /accounts/add 解析。
+  function uploadAccountFiles(files) {
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) return Promise.resolve();
+    state.fileNote = "读取 " + list.length + " 个文件…";
+    render();
+    var added = 0;
+    var failed = [];
+    var chain = Promise.resolve();
+    list.forEach(function (file) {
+      chain = chain.then(function () {
+        return readTextFile(file).then(function (text) {
+          var label = String(file.name || "").replace(/\.(json|txt)$/i, "") || "上传账号";
+          return api("/admin/api/accounts/add", {
+            method: "POST",
+            body: JSON.stringify({ label: label, cookies: text, owner: $("acc-owner").value })
+          }).then(function () {
+            added += 1;
+          }).catch(function (error) {
+            failed.push(label + "：" + String(error.message || error).slice(0, 80));
+          });
+        });
+      });
+    });
+    return chain.then(function () {
+      return loadAccounts().then(function () {
+        state.fileNote = "已上传 " + added + " 个账号" + (failed.length ? "；失败 " + failed.length + " 个 —— " + failed.join("；") : "");
+        render();
+      });
+    });
+  }
+
+  function inboxPanel(inbox) {
+    var info = inbox || {};
+    var line = info.available
+      ? "最近同步 " + ago(info.ageSeconds) + "前 · " + (info.cookieCount || 0) + " 条"
+        + (info.hasLogin ? ' · <span class="ok-t">含登录态</span>' : ' · <span class="bad-t">不含 __Secure-1PSID，浏览器多半没登录 AI Studio</span>')
+      : "还没同步过。宿主上的导入脚本会把在线浏览器当前账号的 Cookie 写到 inbox，写完这里会出现时间和条数。";
+    return '<div class="note">' + line + "</div>"
+      + '<div class="form"><div class="actions">'
+      + '<label for="acc-import-label">标签</label><input id="acc-import-label" type="text" placeholder="浏览器导入" spellcheck="false" style="max-width:200px">'
+      + '<button class="act primary" id="btn-acc-import"' + (info.available ? "" : " disabled") + ">导入为账号</button>"
+      + '<span class="hint' + (state.importNote ? " ok-t" : "") + '" id="acc-import-msg">' + esc(state.importNote || "") + "</span></div></div>";
+  }
+
+  function saveRename() {
+    if (!state.accRename) return;
+    var value = String(state.accRename.value || "").trim();
+    if (!value) {
+      state.accRenameNote = "";
+      conn(false, "标签不能为空");
+      return;
+    }
+    var id = state.accRename.id;
+    state.accRename = "";
+    api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, label: value.slice(0, 64) }) })
+      .then(function () { return loadAccounts(); })
+      .then(function () {
+        state.accRenameNote = "已改名";
+        render();
+      })
+      .catch(function (error) {
+        conn(false, String(error.message || error).slice(0, 40));
+        render();
+      });
+  }
+
+  function viewAccounts() {
+    var data = state.accounts;
+    if (!data) return '<div class="empty">正在读取…</div>';
+    var items = data.items || [];
+    var s = data.summary || {};
+    var head = '<div class="note">' + (s.count || 0) + " 个账号 · 可用 " + (s.usable || 0) + " · 冷却 " + (s.blocked || 0)
+      + " · 公共池 " + (s.sharedCount || 0) + " · 私有 " + (s.privateCount || 0)
+      + " · 公共池当前 " + (s.activeLabel ? esc(s.activeLabel) : '<span class="dimmer">无</span>')
+      + (s.invalid ? ' · <span class="bad-t">登录态失效 ' + s.invalid + " 个</span>" : "")
+      + (s.noSeed ? ' · <span class="warn-t">Cookie 不全 ' + s.noSeed + " 个</span>" : "")
+      + " · 无权限冷却 " + (s.authBlockMinutes || 0) + " 分钟 · 额度冷却 " + (s.quotaBlockMinutes || 0) + " 分钟 · 单条请求最多试 " + (s.maxTries || 0) + " 个"
+      + " · 续期 " + (s.rotateMinutes || 0) + " 分钟 · 探针 " + (s.probeMinutes || 0) + " 分钟"
+      + (s.file ? " · <span class='mono dim'>" + esc(s.file) + "</span>" + (s.fileFound ? "" : "（未生成）") : "")
+      + "</div>";
+    var renameNote = state.accRenameNote ? '<div class="note ok-t">' + esc(state.accRenameNote) + "</div>" : "";
+    var renameForm = state.accRename
+      ? '<div class="form"><label for="acc-rename">新标签</label><input id="acc-rename" type="text" spellcheck="false" value="' + esc(state.accRename.value) + '">'
+        + '<div class="actions"><button class="act primary" id="btn-rename-save">保存</button>'
+        + '<button class="act" id="btn-rename-cancel">取消</button>'
+        + '<span class="hint">原来的标签：' + esc(state.accRename.label) + "</span></div></div>"
+      : "";
+    var table = items.length
+      ? '<table><thead><tr><th>标签</th><th>归属</th><th>邮箱</th><th class="r">Cookie</th><th>状态</th><th class="r">成功 / 失败</th><th>最后错误</th><th class="r">操作</th></tr></thead><tbody>'
+        + items.map(accountRow).join("") + "</tbody></table>"
+      : '<div class="empty">还没有账号。粘贴一份 Cookie，或从浏览器导入。</div>';
+    return panel("上游账号", head + renameNote + renameForm + table, String(items.length) + " 个")
+      + panel("添加账号", accountForm())
+      + panel("从浏览器导入", inboxPanel(data.inbox));
+  }
+
+  /* ── API Key ── */
+  function keyRow(item) {
+    var armed = state.keyArm === item.id;
+    var acts = '<button class="act" data-key-action="toggle" data-id="' + esc(item.id) + '">' + (item.disabled ? "启用" : "停用") + "</button>"
+      + '<button class="act' + (armed ? " primary" : "") + '" data-key-action="remove" data-id="' + esc(item.id) + '">'
+      + (armed ? "再点一次" : "删除") + "</button>";
+    return "<tr><td>" + (item.label ? esc(item.label) : '<span class="dimmer">未命名</span>')
+      + "</td><td class='mono'>" + esc(item.mask)
+      + "</td><td class='mono dim'>" + esc(item.owner || "-")
+      + "</td><td>" + (item.disabled ? '<span class="flag bad"></span>已停用' : '<span class="flag ok"></span>可用')
+      + "</td><td class='dim'>" + dateTime(item.createdAt)
+      + "</td><td class='acts'>" + acts + "</td></tr>";
+  }
+
+  function publicKeyPanel(data) {
+    var p = data.publicPool || {};
+    var stateText = !p.has ? '<span class="dimmer">还没生成</span>'
+      : p.disabled ? '<span class="flag bad"></span>已停用'
+      : (p.active ? '<span class="flag ok"></span>可用' : '<span class="flag bad"></span>不可用');
+    var scope = p.has
+      ? (p.restricted ? "只有拿这把 Key 来的请求能用公共池的号" : "谁都能兜底到公共池（和没有这把 Key 时一样）")
+      : "公共池现在对所有 Key 开放";
+    var body = '<div class="note">公共账号池用一把自己的 Key 开门：' + scope
+      + " · 公共池里现在有 " + (p.sharedCount || 0) + " 个号。</div>"
+      + '<div class="bar"><span class="mono cnt">' + (p.has ? esc(p.mask) : "—") + "</span>"
+      + '<span class="spacer"></span><span class="dim">' + stateText + "</span>"
+      + (p.has ? '<span class="dim mono">' + dateTime(p.updatedAt) + "</span>" : "")
+      + "</div>";
+    var fresh = state.keyPubNew
+      ? '<div class="note">刚生成的公共池 Key，只显示这一次：</div>'
+        + '<div class="bar"><span class="mono cnt" id="pub-new">' + esc(state.keyPubNew) + "</span>"
+        + '<span class="spacer"></span><button class="act primary" id="btn-pub-copy">复制</button></div>'
+      : "";
+    var form = '<div class="form">'
+      + '<label for="pub-restricted">用途</label>'
+      + '<div class="actions"><label class="chk"><input type="checkbox" id="pub-restricted"'
+      + (p.restricted ? " checked" : "") + (p.has && !p.disabled ? "" : " disabled")
+      + "> 只允许这把 Key 使用公共账号池</label></div>"
+      + '<div class="actions"><button class="act primary" id="btn-pub-gen">' + (p.has ? "重新生成" : "生成") + "</button>"
+      + '<button class="act" id="btn-pub-toggle"' + (p.has ? "" : " disabled") + ">" + (p.disabled ? "启用" : "停用") + "</button>"
+      + '<span class="hint' + (state.keyPubNote ? " ok-t" : "") + '" id="pub-msg">'
+      + esc(state.keyPubNote || "重新生成会让旧的那把立刻失效；停用后带这把 Key 的请求直接 401。") + "</span></div>"
+      + "</div>";
+    return panel("公共池 Key", body + fresh + form, p.has ? (p.restricted ? "只限专用 Key" : "普通 Key") : "");
+  }
+
+  function viewKeys() {
+    var data = state.keys;
+    if (!data) return '<div class="empty">正在读取…</div>';
+    var items = data.items || [];
+    var env = data.env || [];
+
+    var head = '<div class="note">后台新建 ' + items.length + " 个（启用 " + (data.enabled || 0) + "） · 环境变量 " + env.length + " 个（只读，改了要重启）"
+      + (data.openMode ? ' · <span class="bad-t">现在不校验 Key</span>' : "")
+      + (data.file ? " · <span class='mono dim'>" + esc(data.file) + "</span>" + (data.fileFound ? "" : "（未生成）") : "")
+      + "</div>"
+      + '<div class="note dimmer">新建的 Key 和 API_KEYS 里的等价：能调接口、有自己的私有账号池、封禁也按它记。删除只断开这个 Key，它名下的私有账号还留在盘上（归属哈希对不上，接不回来）。</div>';
+
+    var table = items.length
+      ? '<table><thead><tr><th>标签</th><th>掩码</th><th>归属</th><th>状态</th><th>创建</th><th class="r">操作</th></tr></thead><tbody>'
+        + items.map(keyRow).join("") + "</tbody></table>"
+      : '<div class="empty">还没有从后台建过 Key，下面的「生成」出一个。</div>';
+
+    var fresh = state.keyNew
+      ? panel("新 Key（只显示这一次）", '<div class="note">' + esc(state.keyNew.label || "未命名")
+        + " · 这串只显示这一次，关掉或刷新就找不回来了。它已经写进盘上的那份文件（0600）。</div>"
+        + '<div class="bar"><span class="mono cnt" id="key-new">' + esc(state.keyNew.key) + "</span>"
+        + '<span class="spacer"></span><button class="act primary" id="btn-key-copy">复制</button></div>')
+      : "";
+
+    var form = '<div class="form">'
+      + '<label for="key-label">标签</label><input id="key-label" type="text" spellcheck="false" placeholder="给谁用、哪台机器（可选）">'
+      + '<div class="actions"><button class="act primary" id="btn-key-add">生成</button>'
+      + '<span class="hint">' + (state.keyNote ? esc(state.keyNote) : "形如 pg_ 开头的 32 位串，调用时放在 Authorization: Bearer 后面。") + "</span>"
+      + "</div></div>";
+
+    var envTable = env.length
+      ? '<table><thead><tr><th>掩码</th><th>归属</th><th>来源</th></tr></thead><tbody>' + env.map(function (item) {
+        return "<tr><td class='mono'>" + esc(item.mask) + "</td><td class='mono dim'>" + esc(item.owner || "-")
+          + "</td><td class='dim'>环境变量 API_KEYS</td></tr>";
+      }).join("") + "</tbody></table>"
+      : '<div class="empty">环境变量里没有 Key。</div>';
+
+    return fresh
+      + publicKeyPanel(data)
+      + panel("API Key", head + table, String(items.length) + " 个")
+      + panel("新建", form)
+      + panel("环境变量里的 Key", envTable, env.length ? "只读" : "");
+  }
+
+  /* ── 模型 ── */
+  function viewModels() {
+    var md = (state.overview && state.overview.models) || {};
+    var list = state.models || [];
+    var body = '<div class="bar"><span class="cnt">' + (md.count || list.length) + " 个 · 来源 " + (md.origin === "executor" ? "执行器上报" : ".env")
+      + " · 更新于 " + dateTime(md.updatedAt) + "</span><span class='spacer'></span>"
+      + '<button class="act" id="btn-models-refresh">让执行器重扫</button></div>'
+      + (list.length
+        ? '<div class="grid-models">' + list.map(function (name) { return "<div>" + esc(name) + "</div>"; }).join("") + "</div>"
+        : '<div class="empty">清单为空。</div>');
+
+    var reports = (state.modelReports || []);
+    var reportTable = reports.length
+      ? '<table><thead><tr><th>Key</th><th class="r">模型数</th><th>来源</th><th>更新</th></tr></thead><tbody>' + reports.map(function (r) {
+        return "<tr><td class='mono'>" + esc(r.apiKey) + "</td><td class='num'>" + (r.count || 0) + "</td><td class='dim'>" +
+          esc(Array.isArray(r.sources) ? r.sources.join(", ") : (r.sources || "-")) + "</td><td class='dim'>" + dateTime(r.updatedAt) + "</td></tr>";
+      }).join("") + "</tbody></table>"
+      : "";
+
+    return panel("模型", body, String(list.length) + " 个") + (reportTable ? panel("上报明细", reportTable) : "");
+  }
+
+  /* ── 日志 ── */
+  function viewLogs() {
+    var needle = state.filters.logs.toLowerCase();
+    var lines = state.logLines.filter(function (line) {
+      return !needle || line.text.toLowerCase().indexOf(needle) >= 0;
+    });
+    var body = '<div class="bar">'
+      + '<input type="text" id="f-log" placeholder="过滤日志文本" value="' + esc(state.filters.logs) + '">'
+      + '<label class="chk"><input type="checkbox" id="f-pause"' + (state.logPaused ? " checked" : "") + "> 暂停</label>"
+      + '<button class="act" id="btn-log-clear">清屏</button>'
+      + '<span class="spacer"></span><span class="cnt">' + lines.length + " / " + state.logLines.length + " 行 · seq " + state.logSeq + "</span></div>"
+      + '<div id="logs" style="max-height:calc(100vh - 200px);overflow:auto">'
+      + (lines.length
+        ? lines.map(function (line) {
+          var cls = /失败|错误|error|Error|403|429|超时|异常|拒绝/.test(line.text) ? "bad" : (/警告|重试|封禁/.test(line.text) ? "warn" : "");
+          return '<div class="row ' + cls + '"><span class="seq">' + line.seq + '</span><span class="ts">' + esc(clock(line.at)) +
+            '</span><span class="tx">' + esc(line.text) + "</span></div>";
+        }).join("")
+        : '<div class="empty">' + (state.logPaused ? "已暂停，下面是暂停前的快照。" : "还没有日志。") + "</div>")
+      + "</div>";
+    return panel("日志", body, "环形 " + state.logLines.length + " 行");
+  }
+
+  /* ── 配置 ── */
+  function viewConfig() {
+    var c = state.config;
+    if (!c) return '<div class="empty">正在读取…</div>';
+    var t = c.timeouts || {}, l = c.limits || {}, p = c.paths || {};
+    var body = rowTable([
+      ["监听", '<span class="mono">' + esc(c.bindAddr) + ":" + esc(c.port) + "</span>"],
+      ["对外地址", c.publicOrigin ? esc(c.publicOrigin) : '<span class="dimmer">未设置</span>'],
+      ["上游模式", c.upstreamMode === "waa" ? "WAA 直连" : "页面转发"],
+      ["API Key", c.keys.length ? c.keys.map(function (k) { return '<span class="mono">' + esc(k) + "</span>"; }).join(", ") : '<span class="dimmer">未配置（任意 Key 放行）</span>']
+    ]);
+    var timeouts = rowTable([
+      ["请求超时", ms(t.requestMs)],
+      ["TTS 超时", ms(t.ttsMs)],
+      ["外链读取", ms(t.urlReadMs)],
+      ["keep-alive", ms(t.keepAliveMs)],
+      ["headers", ms(t.headersMs)]
+    ]);
+    var limits = rowTable([
+      ["每 Key 并发", String(l.maxPendingPerKey)],
+      ["执行器冷却", ms(l.executorCooldownMs)],
+      ["WAA 签名超时", ms(l.waaMintTimeoutMs)],
+      ["WAA Worker 寿命", ago(Math.round((l.waaWorkerAgeMs || 0) / 1000))],
+      ["WAA Cookie 续期", ago(Math.round((l.waaCookieRotateMs || 0) / 1000)) + ' <span class="dimmer">检查节奏</span>'],
+      ["WAA 续期最少间隔", ago(Math.round((l.waaRotateMinAgeMs || 0) / 1000))],
+      ["WAA 登录态探针", ago(Math.round((l.waaProbeMs || 0) / 1000))],
+      ["WAA 订阅等级巡检", ago(Math.round((l.waaTierMs || 0) / 1000)) + ' <span class="dimmer">每天两遍就够</span>'],
+      ["掉号告警", l.alertWebhook
+        ? "Webhook 已配置 · 每 " + ago(Math.round((l.alertRepeatMs || 0) / 1000)) + " 提醒一次"
+        : '<span class="dimmer">未配置 WAA_ALERT_WEBHOOK（只写日志）</span>'],
+      ["环形缓冲", "错误 " + l.recentErrors + " · 请求 " + l.recentRequests + " · 日志 " + l.recentLogs]
+    ]);
+    var paths = rowTable([
+      ["用户脚本", '<span class="mono">' + esc(p.userscript) + "</span>"],
+      ["后台页面", '<span class="mono">' + esc(p.adminPage) + "</span> " + (p.adminPageFound
+        ? '<span class="flag ok"></span>'
+        : '<span class="flag bad"></span>读取失败')]
+    ]);
+    var env = '<div class="note">模型清单来自 .env 回落（' + c.envModels.length + " 个）：<span class='mono dim'>" + esc(c.envModels.join(", ")) + "</span></div>";
+    return panel("服务", body) + passwordPanel(c.admin || {}, p) + alertPanel(state.alerts) + keepalivePanel(state.keepalive) + panel("超时", timeouts)
+      + panel("上限", limits) + panel("文件", paths) + panel("模型", env);
+  }
+
+  /** 后台口令：独立于 API Key，改完其余标签页的会话失效。 */
+  function passwordPanel(a, p) {
+    var when = a.passwordUpdatedAt ? ago(Math.round((Date.now() - a.passwordUpdatedAt) / 1000)) + "前" : "-";
+    var head = '<div class="note">'
+      + (p.adminAuthFound ? "" : "口令文件还没生成（首次启动会自动建）。")
+      + "登录会话 " + (a.sessionHours || "-") + " 小时 · 连续试错 " + (a.lockThreshold || "-") + " 次锁 " + (a.lockSeconds || "-") + " 秒 · 改完其余标签页要重新登录"
+      + " · 更新于 " + when
+      + (p.adminAuth ? " · <span class='mono dim'>" + esc(p.adminAuth) + "</span>" : "")
+      + "</div>";
+    var form = '<div class="pwd">'
+      + '<label for="pwd-cur">当前口令</label><input id="pwd-cur" type="password" autocomplete="current-password" spellcheck="false">'
+      + '<label for="pwd-new">新口令</label><input id="pwd-new" type="password" autocomplete="new-password" spellcheck="false">'
+      + '<label for="pwd-rep">再输一次</label><input id="pwd-rep" type="password" autocomplete="new-password" spellcheck="false">'
+      + '<div class="actions"><button class="act primary" id="btn-pwd-save">保存口令</button>'
+      + '<span class="hint" id="pwd-msg">至少 ' + (a.passwordMin || 8) + " 位</span></div>"
+      + "</div>";
+    return panel("口令", head + form);
+  }
+
+  /** 续期节奏：落盘 keepalive.json，保存后服务端就地换挡（不用重启）。 */
+  function keepalivePanel(k) {
+    var v = k || {};
+    var rows = rowTable([
+      ["生效节奏", "检查 " + (v.rotateMinutes || 0) + " 分钟一次 · 同一个号最少间隔 "
+        + (v.minAgeMinutes || 0) + " 分钟" + ((v.minAgeMinutes || 0) ? "" : ' <span class="flag warn"></span>每次检查都续')],
+      ["来源", v.source === "panel"
+        ? '面板覆盖 <span class="dimmer">环境变量默认 ' + (v.envRotateMinutes || 0) + " / " + (v.envMinAgeMinutes || 0) + " 分钟</span>"
+        : '<span class="dimmer">环境变量（检查 ' + (v.envRotateMinutes || 0) + " 分钟 · 最少 " + (v.envMinAgeMinutes || 0) + " 分钟）</span>"],
+      ["限流退避", (v.backoffMinutes || 0) + " 分钟（某个号被 429 后先歇这么久）"],
+      ["最近更新", (v.updatedAt ? ago(Math.round((Date.now() - v.updatedAt) / 1000)) + "前" : "-")
+        + (v.file ? " · <span class='mono dim'>" + esc(v.file) + "</span>" : "")]
+    ]);
+    var form = '<div class="pwd">'
+      + '<label for="ka-rotate">检查间隔</label><input id="ka-rotate" type="number" min="1" max="1440" placeholder="分钟，默认 10">'
+      + '<label for="ka-min">最少间隔</label><input id="ka-min" type="number" min="0" max="1440" placeholder="0 = 每次检查都续">'
+      + '<div class="actions"><button class="act primary" id="btn-ka-save">保存</button>'
+      + '<span class="hint" id="ka-msg">存到服务器上的 keepalive.json（0600），保存即换挡</span></div>'
+      + "</div>";
+    return panel("续期", rows + form);
+  }
+
+  /** 掉号告警：Webhook 落在服务器的 alerts.json 里，页面只显示掩码。 */  /** 掉号告警：Webhook 落在服务器的 alerts.json 里，页面只显示掩码。 */
+  function alertPanel(alerts) {
+    var a = alerts || {};
+    var when = a.updatedAt ? ago(Math.round((Date.now() - a.updatedAt) / 1000)) + "前" : "-";
+    var status = a.has
+      ? '<span class="flag ok"></span><span class="mono dim">' + esc(a.mask || "") + "</span> · 来源 " + (a.source === "panel" ? "面板" : "环境变量")
+      : '<span class="flag bad"></span>未配置，池空了只写日志';
+    var down = (a.down || []).length
+      ? '<span class="flag bad"></span>现在是空的：' + esc(a.down.join("、"))
+      : '<span class="flag ok"></span>没有池是空的';
+    var rows = rowTable([
+      ["状态", status],
+      ["提醒间隔", (a.repeatMinutes || 0) + " 分钟（没恢复就按这个间隔重复推）"],
+      ["最近更新", when + (a.file ? " · <span class='mono dim'>" + esc(a.file) + "</span>" : "")],
+      ["各池", down]
+    ]);
+    var form = '<div class="pwd">'
+      + '<label for="alert-url">Webhook</label><input id="alert-url" type="password" spellcheck="false" autocomplete="off" placeholder="https://discord.com/api/webhooks/… 留空保存=清除">'
+      + '<label for="alert-min">提醒间隔</label><input id="alert-min" type="number" min="1" max="1440" placeholder="分钟，默认 30">'
+      + '<div class="actions"><button class="act primary" id="btn-alert-save">保存</button>'
+      + '<button class="act" id="btn-alert-test">发测试</button>'
+      + '<button class="act" id="btn-alert-clear">清除</button>'
+      + '<span class="hint" id="alert-msg">存到服务器上的 alerts.json（0600），回来只显示掩码</span></div>'
+      + "</div>";
+    return panel("掉号告警", rows + form);
+  }
+
+  /* ── 工具条绑定 ── */
+  function bindBars() {
+    var input = $("f-req");
+    if (input) {
+      input.oninput = function () { state.filters.requests = input.value; render(); focusEnd(input); };
+      $("f-req-status").onchange = function (event) { state.filters.reqStatus = event.target.value; render(); };
+    }
+    var err = $("f-err");
+    if (err) err.oninput = function () { state.filters.errors = err.value; render(); focusEnd(err); };
+    var log = $("f-log");
+    if (log) log.oninput = function () { state.filters.logs = log.value; render(); focusEnd(log); };
+    var pause = $("f-pause");
+    if (pause) pause.onchange = function () { state.logPaused = pause.checked; };
+    var clear = $("btn-log-clear");
+    if (clear) clear.onclick = function () { state.logLines = []; render(); };
+    var savePwd = $("btn-pwd-save");
+    if (savePwd) savePwd.onclick = function () {
+      var cur = $("pwd-cur").value, next = $("pwd-new").value, rep = $("pwd-rep").value;
+      var msg = $("pwd-msg");
+      if (!cur) { msg.textContent = "先填当前口令"; return; }
+      if (next.length < 8) { msg.textContent = "新口令至少 8 位"; return; }
+      if (next !== rep) { msg.textContent = "两次输入不一致"; return; }
+      savePwd.disabled = true;
+      request("/admin/api/password", { method: "POST", body: JSON.stringify({ current: cur, next: next }) })
+        .then(function (out) {
+          savePwd.disabled = false;
+          if (!out.ok) { msg.textContent = errorText(out); return; }
+          loadConfig().then(function () {
+            render();
+            var fresh = $("pwd-msg");
+            if (fresh) fresh.textContent = "已更新，其他标签页需要重新登录";
+          });
+        })
+        .catch(function () { savePwd.disabled = false; msg.textContent = "连不上服务"; });
+    };
+    var saveAlert = $("btn-alert-save");
+    if (saveAlert) saveAlert.onclick = function () {
+      var msg = $("alert-msg");
+      var url = $("alert-url").value.trim();
+      var minutes = Number($("alert-min").value);
+      if (url && !/^https?:\/\//i.test(url)) { msg.textContent = "要以 http:// 或 https:// 开头"; return; }
+      saveAlert.disabled = true;
+      request("/admin/api/alerts", { method: "POST", body: JSON.stringify({ webhook: url, repeatMinutes: minutes }) })
+        .then(function (out) {
+          saveAlert.disabled = false;
+          if (!out.ok) { msg.textContent = errorText(out); return; }
+          loadConfig().then(function () {
+            render();
+            var fresh = $("alert-msg");
+            if (fresh) fresh.textContent = "已保存";
+          });
+        })
+        .catch(function () { saveAlert.disabled = false; msg.textContent = "连不上服务"; });
+    };
+    var testAlert = $("btn-alert-test");
+    if (testAlert) testAlert.onclick = function () {
+      var msg = $("alert-msg");
+      testAlert.disabled = true;
+      if (msg) msg.textContent = "正在发…";
+      request("/admin/api/alerts/test", { method: "POST" })
+        .then(function (out) {
+          testAlert.disabled = false;
+          if (msg) msg.textContent = !out.ok ? errorText(out) : (out.data && out.data.ok ? "发出去了，去看那个频道" : "推送失败，看后台日志");
+        })
+        .catch(function () { testAlert.disabled = false; if (msg) msg.textContent = "连不上服务"; });
+    };
+    var clearAlert = $("btn-alert-clear");
+    if (clearAlert) clearAlert.onclick = function () {
+      var msg = $("alert-msg");
+      clearAlert.disabled = true;
+      request("/admin/api/alerts", { method: "POST", body: JSON.stringify({ webhook: "", repeatMinutes: 0 }) })
+        .then(function (out) {
+          clearAlert.disabled = false;
+          if (!out.ok) { if (msg) msg.textContent = errorText(out); return; }
+          loadConfig().then(function () {
+            render();
+            var fresh = $("alert-msg");
+            if (fresh) fresh.textContent = "已清除；环境变量那份还在的话仍然生效";
+          });
+        })
+        .catch(function () { clearAlert.disabled = false; if (msg) msg.textContent = "连不上服务"; });
+    };
+    var saveKa = $("btn-ka-save");    var saveKa = $("btn-ka-save");
+    if (saveKa) saveKa.onclick = function () {
+      var msg = $("ka-msg");
+      var rotate = Number($("ka-rotate").value);
+      var minAge = Number($("ka-min").value);
+      if (!($("ka-rotate").value.trim()) || !(rotate >= 1 && rotate <= 1440)) { msg.textContent = "检查间隔填 1 到 1440 分钟"; return; }
+      if ($("ka-min").value.trim() === "" || !(minAge >= 0 && minAge <= 1440)) { msg.textContent = "最少间隔填 0 到 1440 分钟，0 表示每次检查都续"; return; }
+      saveKa.disabled = true;
+      request("/admin/api/keepalive", { method: "POST", body: JSON.stringify({ rotateMinutes: rotate, minAgeMinutes: minAge }) })
+        .then(function (out) {
+          saveKa.disabled = false;
+          if (!out.ok) { msg.textContent = errorText(out); return; }
+          loadConfig().then(function () {
+            render();
+            var fresh = $("ka-msg");
+            if (fresh) fresh.textContent = out.data && out.data.rearmed ? "已保存，节奏已换挡" : "已保存（当前不是 WAA 模式，下次启动生效）";
+          });
+        })
+        .catch(function () { saveKa.disabled = false; msg.textContent = "连不上服务"; });
+    };
+    var addAcc = $("btn-acc-add");
+    if (addAcc) addAcc.onclick = function () {
+      var cookies = $("acc-cookies").value;
+      if (!String(cookies).trim()) { state.accNote = "先粘 Cookie 或选文件"; render(); return; }
+      addAcc.disabled = true;
+      api("/admin/api/accounts/add", {
+        method: "POST",
+        body: JSON.stringify({ label: $("acc-label").value, email: $("acc-email").value, cookies: cookies, owner: $("acc-owner").value })
+      }).then(function () {
+        addAcc.disabled = false;
+        $("acc-label").value = "";
+        $("acc-email").value = "";
+        $("acc-cookies").value = "";
+        return loadAccounts();
+      }).then(function () {
+        state.accNote = "已添加";
+        render();
+      }).catch(function (error) {
+        addAcc.disabled = false;
+        state.accNote = String(error.message || error).slice(0, 120);
+        render();
+      });
+    };
+    var fileInput = $("acc-file");
+    var pickFile = $("btn-acc-file");
+    if (pickFile && fileInput) pickFile.onclick = function () { fileInput.click(); };
+    if (fileInput) fileInput.onchange = function () {
+      var picked = fileInput.files;
+      uploadAccountFiles(picked).then(function () { fileInput.value = ""; }).catch(function (error) {
+        state.fileNote = String(error.message || error).slice(0, 120);
+        render();
+      });
+    };
+    var importAcc = $("btn-acc-import");
+    if (importAcc) importAcc.onclick = function () {
+      importAcc.disabled = true;
+      api("/admin/api/accounts/import", {
+        method: "POST",
+        body: JSON.stringify({ label: $("acc-import-label").value, owner: $("acc-owner").value })
+      }).then(function () {
+        return loadAccounts();
+      }).then(function () {
+        state.importNote = "已导入";
+        render();
+      }).catch(function (error) {
+        importAcc.disabled = false;
+        state.importNote = String(error.message || error).slice(0, 120);
+        render();
+      });
+    };
+    var accButtons = $("main").querySelectorAll("button[data-acc]");
+    Array.prototype.forEach.call(accButtons, function (button) {
+      button.onclick = function () {
+        var id = button.getAttribute("data-id");
+        var action = button.getAttribute("data-acc");
+        var item = (state.accounts && state.accounts.items || []).filter(function (one) { return one.id === id; })[0] || {};
+        var job = null;
+        if (action === "rename") {
+          state.accRename = { id: id, label: item.label || "", value: item.label || "" };
+          state.accRenameNote = "";
+          render();
+          return;
+        }
+        if (action === "activate") {
+          job = api("/admin/api/accounts/activate", { method: "POST", body: JSON.stringify({ id: id }) });
+        } else if (action === "toggle") {
+          job = api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, disabled: !item.disabled }) });
+        } else if (action === "share") {
+          job = api("/admin/api/accounts/update", { method: "POST", body: JSON.stringify({ id: id, owner: "" }) });
+        } else if (state.accArm !== id) {
+          state.accArm = id;
+          render();
+          return;
+        } else {
+          state.accArm = "";
+          job = api("/admin/api/accounts/remove", { method: "POST", body: JSON.stringify({ id: id }) });
+        }
+        button.disabled = true;
+        job.then(function () { return loadAccounts(); }).then(function () {
+          render();
+        }).catch(function (error) {
+          button.disabled = false;
+          conn(false, String(error.message || error).slice(0, 40));
+        });
+      };
+    });
+    var renameInput = $("acc-rename");
+    if (renameInput && state.accRename) {
+      renameInput.oninput = function () { state.accRename.value = renameInput.value; };
+      renameInput.onkeydown = function (event) { if (event.key === "Enter") saveRename(); };
+      focusEnd(renameInput);
+    }
+    var renameSave = $("btn-rename-save");
+    if (renameSave) renameSave.onclick = function () { saveRename(); };
+    var renameCancel = $("btn-rename-cancel");
+    if (renameCancel) renameCancel.onclick = function () {
+      state.accRename = "";
+      state.accRenameNote = "";
+      render();
+    };
+    var keyLabel = $("key-label");
+    var keyAdd = $("btn-key-add");
+    if (keyAdd) {
+      var fireKeyAdd = function () {
+        keyAdd.disabled = true;
+        api("/admin/api/keys/add", { method: "POST", body: JSON.stringify({ label: keyLabel ? keyLabel.value : "" }) })
+          .then(function (data) {
+            state.keyNew = { key: data.key, label: (data.item && data.item.label) || "" };
+            state.keyNote = data.saved ? "" : "文件没写进盘，重启后这个 Key 会消失";
+            return loadKeys();
+          })
+          .then(function () { state.keyArm = ""; render(); })
+          .catch(function (error) {
+            keyAdd.disabled = false;
+            state.keyNote = String(error.message || error).slice(0, 120);
+            render();
+          });
+      };
+      keyAdd.onclick = fireKeyAdd;
+      if (keyLabel) keyLabel.onkeydown = function (event) { if (event.key === "Enter") fireKeyAdd(); };
+    }
+    var keyCopy = $("btn-key-copy");
+    if (keyCopy) keyCopy.onclick = function () {
+      if (!state.keyNew) return;
+      var text = state.keyNew.key;
+      if (!(navigator.clipboard && navigator.clipboard.writeText)) { keyCopy.textContent = "手动选中这段"; return; }
+      navigator.clipboard.writeText(text).then(function () {
+        keyCopy.textContent = "已复制";
+      }, function () {
+        keyCopy.textContent = "复制不了，手动选中";
+      });
+    };
+    var keyButtons = $("main").querySelectorAll("button[data-key-action]");
+    Array.prototype.forEach.call(keyButtons, function (button) {
+      button.onclick = function () {
+        var id = button.getAttribute("data-id");
+        var action = button.getAttribute("data-key-action");
+        var item = (state.keys && state.keys.items || []).filter(function (one) { return one.id === id; })[0] || {};
+        var job = null;
+        if (action === "toggle") {
+          job = api("/admin/api/keys/update", { method: "POST", body: JSON.stringify({ id: id, disabled: !item.disabled }) });
+        } else if (state.keyArm !== id) {
+          state.keyArm = id;
+          render();
+          return;
+        } else {
+          state.keyArm = "";
+          job = api("/admin/api/keys/remove", { method: "POST", body: JSON.stringify({ id: id }) });
+        }
+        button.disabled = true;
+        job.then(function () { return loadKeys(); }).then(function () { render(); }).catch(function (error) {
+          button.disabled = false;
+          conn(false, String(error.message || error).slice(0, 60));
+        });
+      };
+    });
+    var pubGen = $("btn-pub-gen");
+    if (pubGen) pubGen.onclick = function () {
+      pubGen.disabled = true;
+      state.keyPubNew = "";
+      state.keyPubNote = "";
+      api("/admin/api/keys/public/generate", { method: "POST", body: "{}" })
+        .then(function (data) {
+          state.keyPubNew = String(data.key || "");
+          state.keyPubNote = data.saved ? "已生成，盘上那份文件已更新" : "文件没写进盘，重启后这把 Key 会消失";
+          return loadKeys();
+        })
+        .then(function () { render(); })
+        .catch(function (error) {
+          pubGen.disabled = false;
+          state.keyPubNote = String(error.message || error).slice(0, 120);
+          render();
+        });
+    };
+    var pubCopy = $("btn-pub-copy");
+    if (pubCopy) pubCopy.onclick = function () {
+      if (!state.keyPubNew) return;
+      if (!(navigator.clipboard && navigator.clipboard.writeText)) { pubCopy.textContent = "手动选中这段"; return; }
+      navigator.clipboard.writeText(state.keyPubNew).then(function () {
+        pubCopy.textContent = "已复制";
+      }, function () { pubCopy.textContent = "复制不了，手动选中"; });
+    };
+    var pubToggle = $("btn-pub-toggle");
+    if (pubToggle) pubToggle.onclick = function () {
+      var p = (state.keys && state.keys.publicPool) || {};
+      pubToggle.disabled = true;
+      api("/admin/api/keys/public/update", { method: "POST", body: JSON.stringify({ disabled: !p.disabled }) })
+        .then(function () { return loadKeys(); })
+        .then(function () { state.keyPubNote = ""; render(); })
+        .catch(function (error) {
+          pubToggle.disabled = false;
+          state.keyPubNote = String(error.message || error).slice(0, 120);
+          render();
+        });
+    };
+    var pubRestricted = $("pub-restricted");
+    if (pubRestricted) pubRestricted.onchange = function () {
+      var want = Boolean(pubRestricted.checked);
+      pubRestricted.disabled = true;
+      api("/admin/api/keys/public/update", { method: "POST", body: JSON.stringify({ restricted: want }) })
+        .then(function () { return loadKeys(); })
+        .then(function () { state.keyPubNote = want ? "已打开：只有这把 Key 能用公共池" : "已关掉：所有 Key 都能兜底到公共池"; render(); })
+        .catch(function (error) {
+          pubRestricted.disabled = false;
+          state.keyPubNote = String(error.message || error).slice(0, 120);
+          render();
+        });
+    };
+    var refresh = $("btn-models-refresh");
+    if (refresh) refresh.onclick = function () {
+      refresh.disabled = true;
+      api("/admin/models/refresh", { method: "POST" }).then(function (data) {
+        refresh.textContent = "已询问 " + data.asked + " 个";
+        setTimeout(loadModels, 3000);
+      }).catch(function (error) { refresh.textContent = String(error.message || error).slice(0, 40); });
+    };
+  }
+
+  function focusEnd(element) {
+    element.focus();
+    try { element.setSelectionRange(element.value.length, element.value.length); } catch (e) {}
+  }
+
+  /* ── 数据加载 ── */
+  function loadOverview() {
+    return api("/admin/api/overview").then(function (data) {
+      state.overview = data;
+      paintFacts();
+      conn(true, "已连接");
+    });
+  }
+  function loadRequests() {
+    return api("/admin/api/requests?limit=200").then(function (data) {
+      state.requests = data.items || [];
+      state.reqStats = data.stats || null;
+    });
+  }
+  function loadErrors() {
+    return api("/admin/errors?limit=200").then(function (data) { state.errors = data.items || []; });
+  }
+  function loadModels() {
+    return api("/admin/models").then(function (data) {
+      state.models = data.models || [];
+      state.modelReports = data.reports || [];
+    });
+  }
+  function loadConfig() {
+    return Promise.all([api("/admin/api/config"), api("/admin/api/alerts"), api("/admin/api/keepalive")]).then(function (out) {
+      state.config = out[0];
+      state.alerts = out[1];
+      state.keepalive = out[2];
+    });
+  }
+  function loadAccounts() {
+    return api("/admin/api/accounts").then(function (data) { state.accounts = data; });
+  }
+  function loadKeys() {
+    return api("/admin/api/keys").then(function (data) { state.keys = data; });
+  }
+  function loadLogs(reset) {
+    if (state.logPaused) return Promise.resolve();
+    var after = reset ? 0 : state.logSeq;
+    var query = after ? "?after=" + after + "&limit=400" : "?limit=200";
+    return api("/admin/api/logs" + query).then(function (data) {
+      if (!after) state.logLines = data.items || [];
+      else state.logLines = state.logLines.concat(data.items || []).slice(-1200);
+      state.logSeq = data.lastSeq || 0;
+    });
+  }
+
+  function refresh() {
+    var job;
+    if (state.view === "overview") job = loadOverview();
+    else if (state.view === "requests") job = Promise.all([loadOverview(), loadRequests()]);
+    else if (state.view === "errors") job = Promise.all([loadOverview(), loadErrors()]);
+    else if (state.view === "pool") job = loadOverview();
+    else if (state.view === "accounts") job = Promise.all([loadOverview(), loadAccounts()]);
+    else if (state.view === "keys") job = loadKeys();
+    else if (state.view === "models") job = Promise.all([loadOverview(), loadModels()]);
+    else if (state.view === "logs") job = Promise.all([loadOverview(), loadLogs(false)]);
+    else job = loadConfig();
+    return job.then(function () { render(); })
+      .catch(function (error) {
+        if (String(error.message) === "unauthorized") return;
+        conn(false, "请求失败");
+        var box = $("main");
+        if (box) box.insertAdjacentHTML("afterbegin", '<div class="empty">刷新失败：' + esc(error.message) + "</div>");
+      });
+  }
+
+  function schedule() {
+    if (state.timer) clearInterval(state.timer);
+    state.timer = setInterval(function () {
+      if (!state.ready) return;
+      if (!$("auto").checked) return;
+      if (document.hidden) return;
+      refresh();
+    }, 5000);
+  }
+
+  /* ── 启动 ── */
+  $("nav").addEventListener("click", function (event) {
+    var button = event.target.closest("button[data-view]");
+    if (!button) return;
+    var view = button.getAttribute("data-view");
+    if (view === state.view) return;
+    state.view = view;
+    renderNav();
+    if (view === "logs") { loadLogs(true).then(render); return; }
+    if (view === "config") { loadConfig().then(render); return; }
+    if (view === "accounts") { loadAccounts().then(render).catch(function () { render(); }); return; }
+    if (view === "keys") { loadKeys().then(render).catch(function () { render(); }); return; }
+    render();
+    refresh();
+  });
+
+  $("btn-refresh").onclick = function () { refresh(); };
+  $("btn-logout").onclick = function () { logout(""); };
+  $("btn-enter").onclick = function () {
+    var value = $("password").value;
+    if (!value) { $("gate-err").textContent = "先填口令"; return; }
+    enter(value);
+  };
+  $("password").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") $("btn-enter").click();
+  });
+  $("auto").onchange = function () { if ($("auto").checked && state.ready) refresh(); };
+
+  request("/admin/api/session").then(function (out) {
+    if (out.ok && out.data && out.data.authenticated) open();
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>

@@ -21,7 +21,15 @@ data/
 dist/server.mjs
 
 # 本地联调产物：QQ 凭证副本、数据库、截图、临时脚本，绝不入库
-out/
+# 例外：反向代理（relay）的五个源文件要入库，其余（截图、探针脚本、日志、data）继续忽略
+out/*
+!out/relay/
+out/relay/*
+!out/relay/server.js
+!out/relay/admin.html
+!out/relay/panel.html
+!out/relay/deploy.sh
+!out/relay/admin-console.md
 
 # 本地保存的 Cloudflare API token，绝不入库（cf.token 是 2026-10-27 roll 之后的新值）
 cf-token.bak
