@@ -47,8 +47,6 @@ ADMIN_PAGE_PATH   默认 <server.js 所在目录>/admin.html
 | POST | /admin/api/alerts/test | 用当前 Webhook 发一条测试消息，回 `{ok}` |
 | GET | /admin/api/keepalive | 续期节奏的生效值（检查间隔 / 同一个号最少间隔）、来源 panel/env、`keepalive.json`、环境变量那份的默认值 |
 | POST | /admin/api/keepalive | `{rotateMinutes,minAgeMinutes}` 存到 `keepalive.json`（0600）并当场换挡（重排定时器）；rotate 1–1440、minAge 0–1440，minAge 给 0 = 每次检查都续 |
-| GET | /admin/api/features | 失败调用救援三档的生效值 / 来源 panel/env/默认 / 面板值 / `features.json` / 环境变量那份 |
-| POST | /admin/api/features | `{salvage:{reply,notools,malformed}}`，值可 true / false / null（null=跟随环境变量），存 `features.json`（0600）并当场生效；其他值 400 `features_invalid` |
 | GET | /admin/api/keys | 后台新建的 Key 清单（掩码 / 归属哈希 / 状态）+ 环境变量那批（只读）+ 是否处于免校验 |
 | POST | /admin/api/keys/add | `{label}` 生成一把新 Key，**明文只在这条响应里回一次**，之后只有掩码 |
 | POST | /admin/api/keys/update | `{id,label,disabled}` 改名 / 停用 / 启用 |
@@ -114,13 +112,11 @@ WAA 模式下 Cookie 可以有多个，按号轮着用；后台「上游账号�
 - 订阅等级巡检：每 `WAA_TIER_MS`（默认 12 小时）对没停用、且 `tierCheckedAt` 过期的号查一次 `MakerSuiteService/GetAiStudioBenefitTier`（先让签名器 mint 一次拿会话头，再 POST `[]`），结果写进 `tier`（Free / Pro / Ultra / Plus）并记 `tierCheckedAt`；等级变化时日志打「WAA 账号订阅等级 账号=… 旧 → 新」。后台「上游账号」每行状态后面显示等级，「概览 → 续期 / 探针」写「N 小时查一次订阅等级」，「配置 → 上限」有「WAA 订阅等级巡检」。等级只影响观感和限流判断，查不到只写一行失败日志，不影响出号。
 - 续期/探针用的 UA 可以改（`WAA_USER_AGENT`），默认 `Firefox/152`：签名器是 SpiderMonkey + Firefox 152 宿主，外层请求头与 Proof 里声明的客户端环境不一致，比「Cookie 是从哪个浏览器导出的」更容易被判异常会话（对照 aistudio-api，它全程报 Firefox 152，理由相同）。2026-12-04 23:09 那版曾默认 Chrome 140，2026-12-05 改回 Firefox。
 - 添加需要的 Cookie：`__Secure-1PSID`、`__Secure-3PSID` 这类 HttpOnly 的必须有（缺了回 400 `cookies_no_session`），页面上 `document.cookie` 拿不到，要从扩展导出。SAPISID 有就顺手标出来，签名器用的是同一份 Cookie 头。
-- 从浏览器同步（默认自动，不用点按钮）：宿主侧每 5 分钟用 `waa-import-cookies.mjs` 从执行器的 CDP 抓 Cookie 写成 `WAA_INBOX_PATH`（容器里 `/data/waa-inbox.json`），relay 每 `WAA_INBOX_SYNC_MS`（默认 5 分钟）读一次，**看到 `savedAt` 比上次新就自动并进公共池**，日志「WAA 自动同步浏览器 Cookie 已更新/新增账号 条数=N（定时）」。同一份登录态走 `waaAddAccount` 的就地更新分支：Cookie 换成新的、停用与探针连败一起清掉，等于把掉登录的号直接复活。手动入口还在：面板「从浏览器导入 → 导入为账号」可以另起一个带标签的号，`cookies_no_session` 的拦截照旧。
-- 自动同步的两道闸：`savedAt` 没变就整轮跳过（不重复写盘）；快照超过 `WAA_INBOX_MAX_AGE_MS`（默认 30 分钟）没更新就跳过并打「WAA 自动同步跳过：这份快照已经 N 分钟没更新（浏览器还开着吗）」——陈旧快照塞进池子只会得到一个很快掉登录的号。
-- 谁写 Cookie：开了自动同步，浏览器就是唯一的写者。relay 的续期请保持关闭或很稀疏（面板「配置 → 续期」把检查间隔调到 1440 分钟），两边同时滚 `__Secure-1PSIDTS` 会互相判旧。
+- 从浏览器导入（「一号键」）：宿主侧定时用 `waa-import-cookies.mjs` 从执行器的 CDP 抓 Cookie 写成 `WAA_INBOX_PATH`（容器里 `/data/waa-inbox.json`），面板「从浏览器导入」把这份快照复制成一个账号。容器里那台 Chrome 若掉过登录态，inbox 就「不含登录态」，面板会直说，导入也会被 `cookies_no_session` 拦下。
 - 上传文件：添加表单下面是「选择文件…」，一个文件一个账号（.json 或 .txt），文件名去掉扩展名当标签，可以多选一次全加；浏览器读出文本后照样走 POST /admin/api/accounts/add，没有新增上传端点。坏文件（比如没有 __Secure-1PSID）会在下面那行逐个列出原因，好的照样进。
 - 删除是两次点击：第一次按钮变「再点一次」，第二次才真删（等自动刷新几轮也不会丢，armed 状态存在页面 state 里）。
 - 改标签：每行第一个按钮「改名」会在摘要行下面展开一条表单（输入框预填当前标签，Enter 或「保存」提交，「取消」收起），走 POST /admin/api/accounts/update 的 `label`，最长 64 字符；成功后摘要行下面显示「已改名」，页面 5 秒轮询重画也不会丢掉正在填的内容（输入值存在 state 里）。
-- 归属与共享：后台「添加账号」里有「归属」下拉（公共账号池 / 某个 Key 的私有池），列表里「归属」这一格本身也是下拉（2026-12-06 起）：选中即改，走 `POST /admin/api/accounts/update` 的 `owner`，空串＝公共池、Key 的归属哈希＝它的私有池；原来行内那颗「并入公共池」按钮已删掉（下拉能表达同一件事，且能反向搬回私有池）。换池时服务端会收拾当前号：被搬走的号若原池的当前号，原池换下一个可用号，目标池没当前号就把它设成当前号。重复上传同登录态不会搬池（`keepOwner`），所以浏览器自动同步不会把私有号拉回公共池。脚本面板还有一个「共享账号」开关：不勾（默认）就把上传的号记在当前 Key 的私有池，勾上才进公共池。
+- 归属与共享：后台「添加账号」里有「归属」下拉（公共账号池 / 某个 Key 的私有池），列表第一列后面就是「归属」；行内「并入公共池」把私有号交回公共池（换池只走这两个显式入口，重复上传同登录态不会搬池）。脚本面板还有一个「共享账号」开关：不勾（默认）就把上传的号记在当前 Key 的私有池，勾上才进公共池。
 - 脚本里一键上传（2026-12-04）：执行器面板「连接/断开/重启/换号」那行多了「上传账号」，点一下就用 Tampermonkey 的 `GM_cookie` 读当前登录账号的 14 条 Cookie（含 HttpOnly 的 `__Secure-1PSID`），经现有 WS 发 `{type:"account-upload", id, label, cookies:[{name,value}]}`，消息里还带 `shared`（面板「共享账号」开关），反代回 `{type:"account-upload-result", id, ok, accountId, label, cookieCount, shared, merged}` 或 `{ok:false, code, message}`（缺登录态就是 `cookies_no_session`）。服务端走的是同一个 `waaAddAccount`，标签默认「浏览器 /u/N」。**脚本从 0.2.0 起 `@grant` 由 `none` 改成 `GM_cookie`**，所以第一次点会在浏览器里弹一次 Cookie 权限确认。脚本 0.2.5 起面板多一行「账号标签」（`#pg-upload-label`）：填了就把它当标签上传，留空仍用「浏览器 /u/N」（粘贴退路是「浏览器 /u/N 粘贴」）。这一行在 0.2.6 之前压住了按钮：它被 grid 自动排到第 2 行第 2 列，输入框正盖在「上传账号 / 粘贴 Cookie」上并溢出面板。0.2.6 把标签行移到「反代 API Key」下面并令其独占一行（`grid-column:1 / -1`、限宽 360px），按钮行与展开后的粘贴框也明确跨满整行；同时删掉窄容器（≤520px）里两条强制行号 `grid-row`，否则窄面板里「反代 API Key / 账号标签」会被排到按钮行下面。脚本 0.2.7 起「粘贴 Cookie」支持一次贴多份：按「数组的数组 / `{accounts:[…]}` / 空行分段 / 每行一条 JSON」拆成若干份，每份发一条 `account-upload`（`id` 加 `-0`、`-1` 后缀，间隔 120ms），面板提示写成「上传中 2/3…」再收尾成「已把 3 个账号加进反代」；单份时行为与以前一样。
 - 这条链路的两个硬前提（2026-12-04 查证）：一是脚本更新后**必须刷新 AI Studio 页面**，脚本只在页面加载时注入，旧页面里没有新的 `GM_cookie`；二是 Tampermonkey 官方文档写明「HttpOnly Cookie 目前只有 Beta 版支持」，正式版 `GM_cookie` 拿不到 `__Secure-1PSID`，会报「读到的 Cookie 里没有登录态」。换 Beta（Chrome 商店 id `gcalenpjmijncebpfijmoaglllgpjagf`）后记得在旧版里禁用脚本，避免两个管理器各注入一份面板。不想换 Beta 就走后台「从浏览器导入」（宿主 cron 每 5 分钟从容器 Chrome 的 CDP 取 14 条含 HttpOnly 的 Cookie）或 Cookie-Editor 导出后粘贴/上传文件。
 
@@ -133,22 +129,6 @@ WAA 模式下 Cookie 可以有多个，按号轮着用；后台「上游账号�
 - 提醒节奏：`repeatMinutes`（默认 30，可在面板改）内同一个池只提醒一次；池恢复时会再推一条「已恢复可用」，并清掉提醒计数。日志里是「WAA 掉号告警 <池> 共=N 可用=0 第 K 次（启动/探针）」和「WAA 掉号恢复 <池> 可用=X/Y」。
 - 消息体同时带 `content` 和 `text`（同文），Discord 与 Slack 的入站 Webhook 都认。推送走的是与上游同一条出口（配了 `WAA_PROXY` 就走隧道），所以容器里打不通外网也能发。
 - 「发测试」按钮会立刻推一条测试消息并回 `{ok}`；失败时日志写「WAA 告警推送失败 status=…」。面板一次只允许一个 Webhook，想同时发两处就自己在中间挂个转发。
-
-## 失败调用救援
-
-执行器不支持真正的工具调用：模型想调工具时，页面要么在 part 里给出原生调用（`[name, args, "call_..."]`），要么回一条 `Malformed function call: call:...` 字符串。这两种形态 `extractResponseText` 都取不到字，中继直发 200 就是空正文。中继把三件事翻译成 OpenAI 看得懂的形状，界面上分成三档，各自可关：
-
-- `reply`（默认开）：reply 类工具调用（名字里带 reply / response，例如 `soliumbra_reply`）参数里的正文并进 `content`，这通调用从 `tool_calls` 里摘掉。关掉后调用原样回 `tool_calls`，正文留在参数里。
-- `notools`（默认开）：客户端没声明 `tools` 时，把调用参数/调用体当正文回（否则它消费不了 `tool_calls`，界面上就是一条空回）。关掉后这类请求可能回空正文 —— 面板那条提示就是警告这个。
-- `malformed`（默认开）：上游回 `Malformed function call: call:NAME{...}` 时把里面的正文捞出来当 `content`。关掉后按失败调用还原成 `tool_calls`（`malformedCallShape`）。
-
-优先级：面板（`features.json`）→ 环境变量（`PG_SALVAGE_REPLY` / `PG_SALVAGE_NOTOOLS` / `PG_SALVAGE_MALFORMED`，认 on/1/true/yes 与 off/0/false/no）→ 默认全开。`features.json` 只存面板值，`null` 原样落盘，所以「面板没动过、跟着环境变量走」这件事不会被一次保存固化成硬值；面板上「生效 / 来源」两行就是给你看当前到底哪一档开着、值是谁给的。
-
-救援可见（三个地方，同一个分支名）：非流式回 `x-pg-salvaged: reply|notools|malformed` 响应头；流式在 SSE 里发一帧注释 `: x-pg-salvaged <分支>`（注释帧，客户端解析器会跳过，不影响 OpenAI 兼容）；服务端日志「失败调用救援 分支=… name=… chars=… model=…」。后台请求页多一列「救援」（灰字 reply / notools / malformed，没救过是 `-`），统计条里多一个「救援 N」，`/admin/api/requests` 每条带 `salvage` 字段、`stats` 带 `salvaged`。
-
-取义：这不是「多救一点」的开关，而是「关掉哪一档就退回哪一档的老行为」。三个全关 = 救援恢复成上线前的样子（reply 并正文、没工具时捞参数、malformed 捞正文都不做）。
-
-启动时读一次 `features.json`；文件不存在（从没在面板存过）就静默按默认全开，不打印加载行——要确认生效值看面板「来源」或 `GET /admin/api/features`。
 
 ## 两条入口（WAA / 浏览器执行器）
 
@@ -282,9 +262,9 @@ cd /tmp/pgtest && PORT=8791 API_KEYS=test node server.js
 
 - 镜像链：`pg-relay:accounts-20261204-095925` → `accounts2-1012`（当前号优先）→ `accounts3-1020` → `accounts4-1026`（登录态失效换号）＝ `latest`；回滚点是各步之前的 latest。
 - 服务器备份：`server.js.bak-accounts-20261204-095925`、`server.js.bak-accpref-20261204-1012`、`server.js.bak-mintfallback-*`、`admin.html.bak-accounts-*`。
-- 迁移实测：启动即把老的 `/data/waa-cookies.json` 变成「账号 1」，写出 `/data/waa-accounts.json`（0600、pguser:pguser），healthz 的 `upstream.accounts` = `{count:1,usable:1,activeId:…,maxTries:3}`。
+- 迁移实测：启动即把老的 `/data/waa-cookies.json` 变成「账号 1」，写出 `/data/waa-accounts.json`（0600、llp:llp），healthz 的 `upstream.accounts` = `{count:1,usable:1,activeId:…,maxTries:3}`。
 - 真流量：`gemini-4-argon` 200（14.9s 冷启 / 5.2s 热）；换号实测 —— 加一个假 Cookie 的号并设为当前，请求最终 **200**，日志依次是「WAA 账号登录态失效 账号=坏Cookie 冷却=600s 换号重试」→「WAA 直连完成 账号=账号 1」，坏号在面板里显示「无权限冷却 582s」，代价是该次请求 19s 而不是 5s。
-- 宿主侧 inbox 同步：`/srv/bin/pg-waa-inbox.sh`（`docker run --network host -u 1000:1000` 跑 `waa-import-cookies.mjs`，`OUT=/data/waa-inbox.json`），crontab 每 5 分钟一行 `*/5 * * * * /srv/bin/pg-waa-inbox.sh`，日志 `/srv/bin/pg-waa-inbox.log`（超 200KB 自动截到末尾 50KB）。停用：`crontab -e` 注释那行。实测 2026-12-06 前抓到 14 条含 `__Secure-1PSID`、面板显示「含登录态」，但**没有账号级 seed**（`LSID` / `__Host-1PLSID` / `__Host-3PLSID`）—— 这批号续期只能换回 SIDCC 类 Cookie。2026-12-06 改过白名单（`SAME` 14 条按 `.google.com` 优先、`ACCOUNTS` 6 条按 `accounts.google.com` 优先，过滤已过期），现在抓到 20 条、日志打 `seeds=3`。
+- 宿主侧 inbox 同步：`/srv/bin/pg-waa-inbox.sh`（`docker run --network host -u 1000:1000` 跑 `waa-import-cookies.mjs`，`OUT=/data/waa-inbox.json`），crontab 每 5 分钟一行 `*/5 * * * * /srv/bin/pg-waa-inbox.sh`，日志 `/srv/bin/pg-waa-inbox.log`（超 200KB 自动截到末尾 50KB）。停用：`crontab -e` 注释那行。实测抓到 14 条含 `__Secure-1PSID`，面板显示「含登录态」。
 - 口令：这一轮为拿到初始口令又重新生成了一次（删 `/data/admin-auth.json` 后 recreate），新口令在当前容器日志里，读法 `docker logs pg-relay | grep 初始口令`，登录后到「配置 → 口令」改掉。**再 recreate 一次这行就没了**，所以先改再说。
 - 公网：`https://…/pg/admin` 200（50,244B，含「上游账号」与「从浏览器导入」）；`/pg/admin/api/accounts` 不带凭据 401。
 
@@ -405,7 +385,7 @@ cd /tmp/pgtest && PORT=8791 API_KEYS=test node server.js
 - deploy.sh：`--reset-password` 末尾提示改成两条取法（`ssh <host> cat <RELAY_DIR>/data/admin-password.txt` 与 `docker logs … | grep 初始口令`）。
 - 镜像 `pg-relay:deploy-20261204-140615` = latest；回滚 `sha256:5801d644a6e8aab6fd13746457006261b31df9cafe66a0174ab847589c987057`（`deploy-20261204-140550`）。
 - 自检：healthz 200（`accounts:3`）、admin 200 63,438B、accounts(no auth) 401、panel 200、me(no key) 401、userscript 0.2.8、容器 healthy。
-- 线上核对：`/data/admin-password.txt` 0600 pguser:pguser 13 字节（12 位口令 + 换行），内容与当前容器日志里那条 `初始口令=` 一致（只在服务器上比对，没打印进对话）。
+- 线上核对：`/data/admin-password.txt` 0600 llp:llp 13 字节（12 位口令 + 换行），内容与当前容器日志里那条 `初始口令=` 一致（只在服务器上比对，没打印进对话）。
 - 本地验过的路径（8806）：空数据目录启动 → `admin-password.txt` 生成且与日志口令一致；`POST /admin/api/password` 之后镜像同步成新口令、新口令能登录；删掉镜像重启 → 日志出现「明文镜像缺失…忘了就跑 deploy.sh --reset-password」。
 
 ## 上线（2026-12-04 14:40，代理隧道看门狗）
@@ -527,33 +507,6 @@ cd /tmp/pgtest && PORT=8791 API_KEYS=test node server.js
 - 上线：`bash out/relay/deploy.sh` → 镜像 `pg-relay:deploy-20261205-215000` = latest，回滚 `sha256:ce6920c885f35c93f4b6b491c91037038f5e39265fe405f1a97457748e21c705`。容器内 `/app/server.js` md5 `aea3cd879a8ee4c578fe6bb1729a1826`、`/app/admin.html` `15a3054ddde233dbd67e42c2a90d13b8` 与本地一致，`/app/panel.html` 未动（`20d987609681941f7110aa32bbafddb8`）。
 - 线上核对（容器内打 `127.0.0.1:8787`）：启动日志「入口：WAA 直连 /v1* · 浏览器执行器 /page/v1*」+「WAA Cookie 续期已排程 检查间隔=1440 分钟 最少间隔=60 分钟」「WAA 登录态探针已排程 间隔=10 分钟」「WAA 订阅等级巡检已排程 间隔=12 小时」+「上游模式：WAA 直连（签名器 /app/waa-signer，账号 /data/waa-accounts.json，代理 …）」+「执行器接入端点 ws://0.0.0.0:8787/api/playground/ws」；`/admin/api/route` → 404；`/admin` 74,451 字符、「入口」2 处、`route-mode` 与 `routePanel` 各 0 处；`overview.upstream` 有 `entries`（waa → `/v1`、executor → `/page/v1`）与 `executorsOnline: 0`，没有 `defaultRoute` / `routeSource`；`/v1/models`、`/page/v1/models`、`/page/v1beta/models` 都 200（174 个模型）；`/v1/chat/completions` 真请求 200（`gemini-4-argon`、WAA 私有池账号 join、15,919ms、分片 3）；`/page/v1/chat/completions` 503 `executor_offline`，日志「请求处理失败： POST /page/v1/chat/completions 没有在线的浏览器执行器」。
 - 副作用：这次启动的续期被自适应门挡掉（13:50:19「WAA 续期跳过=3 个（Cookie 写入不到 60 分钟）」），探针 13:50:29 跑完没有掉号行 ⇒ 「续期基本关闭下能活多久」的观察起点不变，仍是 13:22（容器 UTC）。
-## 上线（2026-12-06 01:42，浏览器 Cookie 自动同步）
-
-背景：宿主上那台常驻 Chrome（`pg-executor-chrome`，profile 挂 `/home/pguser/.chrome-profile`）登录态一直在，但 relay 只会在人点「导入为账号」时用一次快照，采集器写进 `waa-inbox.json` 的东西于 relay 只是展示。掉登录后没有任何东西去拿浏览器里那份仍然有效的 Cookie。
-
-- 采集器（宿主 `/home/pguser/pg-relay/waa-import-cookies.mjs`，备份 `.bak-inbox-20261206-013643`）重写：`SAME`（14 条会话级，域优先 `.google.com`）+`ACCOUNTS`（`LSID / __Host-1PLSID / __Host-3PLSID / __Host-GAPS / ACCOUNT_CHOOSER / SMSV`，域优先 `accounts.google.com`），过滤已过期 Cookie，日志打 `count=N seeds=3`。旧版只认 14 条会话级名字，把账号级 seed 丢了 —— 那正是「续期永远拿不到会话票」的老病根。
-- relay（`server.js`）：新增 `WAA_INBOX_SYNC_MS`（默认 5 分钟）、`WAA_INBOX_MAX_AGE_MS`（默认 30 分钟）、`waaSyncFromInbox(reason)`、`waaStartInboxSync()`（启动 20 秒先跑一次，之后按间隔；`start()` 里排在等级巡检之后）；`waaInboxInfo()` 多回 `hasSeed` / `syncMinutes` / `syncedAt` / `syncError`。同步走 `waaAddAccount`：同一份登录态就地更新（`cookieGen+1`、`cookieRotatedAt=now`、清 `disabled`/`sessionInvalidAt`/`probeDeadStreak`），新登录态追加一条「浏览器同步」进公共池。
-- 本地验证（`C:/Users/AS/AppData/Local/Temp/pgsync`，已删）：抽出 `waaSyncFromInbox` 用桩跑七种输入 —— 无文件 / 首次导入 / 同一份再来（跳过）/ 新快照（就地更新）/ 无登录态（`WAA 自动同步失败：这份 Cookie 里没有 __Secure-1PSID / SID`）/ 超龄 40 分钟（`WAA 自动同步跳过：这份快照已经 40 分钟没更新`）/ 坏 JSON；真服务（PORT=8861、空账号表 + 假 inbox）启动 20 秒后打出「WAA 自动同步浏览器 Cookie 新增账号 条数=5（启动）」，`waa-accounts.json` 里 `owner="" cookieGen=1`。
-- 部署：镜像 `pg-relay:deploy-20261206-014255` = latest，回滚 `sha256:848a1f05909f64a4c3974d712a99459021267101eec1090a5b208b78faf3e532`。md5：`server.js` `1dc1d5b23e67d6c03928d824589759f5`（394,317 字节）、`admin.html` `15a3054ddde233dbd67e42c2a90d13b8`（未改）、`panel.html` `20d987609681941f7110aa32bbafddb8`、用户脚本 0.2.8。自检：healthz 200（accounts 4）、admin 200、accounts(no auth) 401、panel 200。
-- 线上核对：启动日志「WAA 浏览器 Cookie 自动同步已排程 间隔=5 分钟（waa-inbox.json → 公共池）」；20 秒后「WAA 自动同步浏览器 Cookie 就地更新 条数=20（启动）」；`/admin/api/accounts` 的 `inbox` = `{available:true, cookieCount:20, hasLogin:true, hasSeed:true, syncMinutes:5, syncedAt:…, syncError:""}`，账号「浏览器同步」`probeStatus=alive`、`hasRotateSeed=true`、20 条 Cookie、`cookieGen=2`；真实请求 `gemini-4-argon` 200（24.9s，冷启动签名器）。
-- 宿主三条 cron 已恢复（2026-12-06 01:39，备份 `/home/pguser/crontab.bak-20261206-013909`）：`pg-executor-guard.sh`（每分钟，保 Chrome/CDP 活着）、`pg-executor-refresh.sh`（每分钟，执行器调度）、`pg-waa-inbox.sh`（每 5 分钟采集）。
-- 副作用与注意：探针仍是实验期的 60 分钟（`.env` 的 `WAA_PROBE_MS=3600000`，要回 10 分钟得改 `.env` 再 `docker compose up -d`）；续期仍是 1440/1440（面板 keepalive），浏览器是唯一写者。三个旧号 jk/join/jr 仍是 `disabled`，要清就后台删。
-
-## 多个浏览器 / 多个号（多 profile）
-
-> 一步步的操作教程（含看图窗口、登录、排错表）在 **[add-account-guide.md](add-account-guide.md)**；本节是原理与边界。
-
-- 一个 Chrome profile 只能持有一个 Google 登录态，所以「多号」= 多台 Chrome = 多份 inbox 文件。relay 扫 `WAA_INBOX_PATH` 所在目录里的 `waa-inbox.json`、`waa-inbox-2.json`、`waa-inbox-3.json`…（`^waa-inbox(?:-(\d+))?\.json$`，按数字序），一个文件一个号：`waa-inbox.json` → 账号标签「浏览器同步」，`waa-inbox-2.json` → 「浏览器同步 2」。
-- 每份各自记进度（`waaInboxStates`），互不顶掉；`savedAt` 不比上次新就跳过，超过 `WAA_INBOX_MAX_AGE_MS`（默认 30 分钟）记一行「WAA 自动同步跳过：这份快照已经 N 分钟没更新」。
-- 宿主侧三份脚本（第 1 台除外，那台还跑执行器）：`/home/pguser/pg-executor/pg-chrome-start.sh <N>`（容器 `pg-executor-chrome-N`、profile `~/.chrome-profile-N`、Xvfb `:99-(N-1)`、CDP `9222+N-1`，容器内启动体统一走 `/home/pguser/pg-executor/chrome-inner.sh`，`DISP`/`CDP`/`PG_BYPASS` 用 `-e` 传，代理白名单读 `proxy-bypass.txt`）；`/home/pguser/bin/pg-waa-inbox.sh` 按 profile 目录扫 1..9 逐台 `grab <CDP> <waa-inbox[-N].json>`；`/home/pguser/bin/pg-executor-guard.sh` 同样扫 1..9，CDP 不活就 `pg-chrome-start.sh N --force`。第 2~9 台的二进制是 **Chrome for Testing**（`/home/pguser/chrome-cft/chrome-linux64`，`pg-chrome-start.sh` 的 `CHROME_DIR` 指这里；第 1 台仍用 `/home/pguser/chrome-stable/opt/google/chrome` + Tampermonkey），因为它们要带 `--load-extension` 挂内置执行器扩展。
-- 采集器 `waa-import-cookies.mjs` 的端口由 `CDP_PORT` 决定（默认 9222），输出由 `OUT` 决定。
-- **加一台只要一句话**：`bash /home/pguser/pg-executor/pg-chrome-add.sh 3`（判重、起容器、等 CDP 就绪，最后打印看图命令与停用/删除办法）。第 1 台之外不再需要复制脚本、不再需要改 cron 或 guard —— 有 `~/.chrome-profile-N` 目录就算一台。
-- 要登录就开看图窗口：仓库里的 `tools/chrome-viewer/`（`ssh -N -L 9224:127.0.0.1:9224 用户@服务器` + `node viewer.cjs 9224 6083`，浏览器开 `http://127.0.0.1:6083/`），用法见该目录 README。2026-12-06 用它对第 2 台实测：`/shot` 回 1279×756 JPEG、`/input` 发一次 Shift 键 `{ok:true}`、`/meta` 视口 1280×900。
-- 停用某台：`touch ~/.chrome-profile-N.off`（采集器和 guard 都跳过）；彻底删：`docker rm -f pg-executor-chrome-N && rm -rf ~/.chrome-profile-N{,.off}`。
-- 2026-12-06 03:36 起第 2、3 台除了当 Cookie 源，也当**执行器**（内置扩展，不用 Tampermonkey）：`executorsOnline=3`（第 1 台 Tampermonkey + 2、3 台扩展），`/page/v1/chat/completions` 打 `gemini-3.8-flash` 回 200（3.3s）；`/v1` 那条走 WAA 不受影响（同一时间打 `gemini-4-hydrogen` 200、8.2s、账号「浏览器同步」）。扩展的模板、MAIN world 的原因、CfT 换二进制的原因都在 `tools/pg-chrome-ext/README.md`。
-- 资源：只到登录页约 296MB，加载 AI Studio 且带扩展约 528MB；headless 实测 246MB，但 UA 带 `HeadlessChrome`，Google 大概率判「不安全浏览器」，所以没采用。7.7G 内存的机器开到 3~4 台没问题。
-- 自动同步一律进公共池；要私有就改账号归属（`POST /admin/api/accounts/update` 的 `owner`）。
-
 ## 已知边界
 
 - 上游不再有 30 秒空闲上限：慢请求靠 `REQUEST_TIMEOUT_MS`（默认 5 分钟，`PendingRequest` 计时）兜底，要更短就设这个环境变量。
@@ -574,14 +527,6 @@ cd /tmp/pgtest && PORT=8791 API_KEYS=test node server.js
 - 订阅等级要靠签名器先 mint 一次会话头：签名器没起来时只写一行「WAA 订阅等级查询失败（签名）」，不影响出号，也不改已有等级。
 - 入口只看路径：`/v1*` 永远走 WAA、`/page/v1*` 永远走执行器，没有默认值也没有兜底。要把执行器的流量切回 WAA，改客户端 baseURL，不是改环境变量。
 - 保活三件（续期 / 探针 / 等级）现在无条件排程，只跑执行器时也会打 Google；不想让它们跑就把检查间隔调很大（面板「配置 → 续期」），而不是靠切模式。
-- 自动同步只往公共池加号：私有池的号不会被它搬走（`waaAddAccount` 的 `keepOwner`），要换池仍走面板的显式操作。
-- 自动同步会把停用的号复活（清 `disabled` / `sessionInvalidAt` / `probeDeadStreak`）—— 这是设计：浏览器那份登录态活着，就该重新出号。想让它别复活就停掉宿主 cron 的采集行。
-- 一个 profile 只能挂一个号：在同一个 profile 里切 Google 账号，Cookie 会变成最后那个人的，前一个号立刻变成「Cookie 不全 / 302」。
-- 第二台 Chrome 停着时 `waa-inbox-2.json` 会停在旧时间戳，relay 30 分钟后开始报「快照已经 N 分钟没更新」，第一个号不受影响。
-- **品牌版 Chrome 158 忽略 `--load-extension`**：同一个最小 MV3 扩展，品牌版 `/json/list` 里看不到它的 service worker、`Preferences` 里也没有这条 path，换成 Chrome for Testing 后立刻出现。所以 2~9 台要挂扩展就必须走 CfT 那个二进制。
-- 扩展把用户脚本注入**主世界**（manifest `"world": "MAIN"`）：AI Studio 开了 Trusted Types，隔离世界里造的 `TrustedScript` 过不了页面校验（`Failed to set the 'textContent' property … requires 'TrustedScript' assignment`），页面右下角会显示「执行器启动失败，请刷新页面重试。」、`data-pg-executor-started` 一直为空。
-- 执行器能跑哪些模型，取决于那台浏览器里登录的号在 AI Studio 页面里能选到什么：同一台机器上 `gemini-3.8-flash` 200、`gemini-3.5-flash` 403 `The caller does not have permission`、`gemini-4-hydrogen` 504 `resign_no_page_send`（页面没产生发送）。
-- 用户脚本升级后要重跑一次 `make.sh` 并重建容器（2~9 台），否则扩展里还是旧脚本；make.sh 生成 `userscript-main.js`（把末尾 `})();` 改成 `})(true);`）而不是直接拷 `userscript.js`。
 - 首字 / 生成 / TPS 都是从落账时刻回推出来的，不是上游自报：WAA 这条链路实测把整段正文攒到最后一次性给（同一请求所有内容帧落在同一毫秒），所以流式请求的首字≈总耗时、生成耗时≈0，TPS 此时退回 tokens ÷ 总耗时 —— 这只是口径，不代表上游真的慢在首字。真正逐块吐字的上游才会看到生成窗口。
 
 ## 上线（2026-12-05 13:22，WAA 与浏览器脚本共存：手动选路 + 缺号兜底）
@@ -602,38 +547,3 @@ cd /tmp/pgtest && PORT=8791 API_KEYS=test node server.js
 线上核对：日志「默认出口：WAA 直连（来源 env，环境变量 waa）」+ 续期 1440/60、探针 10 分钟、等级 12 小时三条排程；`GET /admin/api/route` 回 route 空串 / effective waa / source env；route 传 bogus → 400；传 executor → source=panel；清成空串回到 waa/env；`/data/route.json` 是 0600 node:node；`/admin` 含 `route-mode` 4 处；`limits.defaultRoute=waa`、`routeFile=route.json`；真请求 `gemini-4-argon` 200 / 12,651ms。
 
 副作用：部署重启触发了启动那一次续期（3 个号各 3 条 SIDCC 类），之后按 1440 分钟才会再打；观察「续期关闭下能活多久」的起点因此顺延到 13:22（容器 UTC）。
-## 上线（2026-12-06 02:13，多 inbox 自动同步：一台 Chrome 一个号）
-
-起因：一个 profile 只能一个号，要加号就得再起一台浏览器；relay 原来只认一份 `waa-inbox.json`。
-
-> 2026-12-06 02:42 起，宿主那套「复制 start-chrome2.sh + 手改 waa-inbox.sh/guard.sh」已经被通用脚本 `pg-chrome-start.sh <N>` / `pg-chrome-add.sh <N>` 取代（见「多个浏览器 / 多个号」一节），加号不再需要改任何 cron 或 guard。
-
-- 服务端：新增 `WAA_INBOX_DIR` + `WAA_INBOX_FILE_RE`，以及 `waaInboxSources()`（列出目录里所有 `waa-inbox*.json`，按数字序，标签「浏览器同步」/「浏览器同步 2」）、`waaInboxFileOf(source)`、`waaInboxRead(source)`（给出 file/name/savedAt/cookieCount/hasLogin/hasSeed/ageSeconds）、`waaInboxStates` Map + `waaInboxStateOf(name)`（每份各自的 syncedSavedAt / syncAt / error）、`waaInboxInfo()`（多出 `sources[]` 与 `count`，顶层字段沿用第一份，admin.html 不用改）、`waaInboxCookies(source)`；`waaSyncFromInbox(reason)` 改成逐份循环，日志带来源文件名与标签；`waaStartInboxSync()` 的排程日志改成打目录；`/admin/api/accounts/import` 可带 `source` 指定文件。
-- 本地验证（临时目录里的假账号 + 两份 fixture，`waa-inbox.json`=accA、`waa-inbox-2.json`=accB）：首次启动两条「新增账号 标签=浏览器同步 / 浏览器同步 2 条数=5」，账号页两个都在公共池、`cookieGen=1`、`inbox.count=2`；重启后同 PSID 变成两条「就地更新」、`cookieGen=2`；把 savedAt 推到 40 分钟前再重启，两条都变成「跳过：这份快照已经 40 分钟没更新」。
-- 宿主：新增 `/home/pguser/pg-executor/start-chrome2.sh`（容器 `pg-executor-chrome-2` Up、CDP 9223 回 Chrome/158）、`pg-waa-inbox.sh` 改成 `grab` 两次、`guard.sh` 加 chrome2 保活（备份后缀 `.bak-multi-*`）；采集器端口参数化后实测不再只能读 9222。
-- 镜像 `pg-relay:deploy-20261206-021340`，回滚 `sha256:b4cf6284d1709a2ff5ba899e3c96bd44063402a9c59dbdf437dcd93ff0e3eae0`；`/app/server.js` md5 `b21654d31ee0b71303f9fd23433f4174` 与本地一致。线上日志：「WAA 浏览器 Cookie 自动同步已排程 间隔=5 分钟（/data，一个 waa-inbox*.json 一个号 → 公共池）」+「WAA 自动同步浏览器 Cookie 就地更新 标签=浏览器同步 条数=20（waa-inbox.json，启动）」。
-- 第二个号（join.lpa123）02:25 登录完，02:28 自动同步成「浏览器同步 2」（18 条、3 个 seed）；18:30 UTC 把「浏览器同步」临时停用后真打一条 `gemini-4-hydrogen` 200 / 10.4s，随后恢复启用，两台都 `probe=alive 200`。
-- 同一晚顺手做的两件事：后台删掉三个旧号（jk / join / jr，都是 12-05 判死的 302，删后只剩「浏览器同步」「浏览器同步 2」）；探针从实验期的 60 分钟改回 10 分钟（宿主 `.env` 里 `WAA_PROBE_MS=600000`，备份 `.env.bak-probe10-*`，`docker compose up -d --force-recreate relay` 重建后日志「WAA 登录态探针已排程 间隔=10 分钟」）。
-
-## 上线（2026-12-06 03:59，账号行「归属」改成下拉：就地换池）
-
-起因：后台只能在「添加账号」时选归属，行内只有一颗「并入公共池」把私有号交出去 —— 没法反向搬回私有池，也没法把公共号挪进某个 Key 的池。
-
-- 页面：账号表「归属」那一格从纯文本（公共号是灰字「公共」）改成 `<select class="pool" data-pool="<id>">`，选项是「公共账号池」+ 每个 Key 的「<掩码> 的私有池」（复用 `ownerOptions(selected)`，新增 `selected` 入参按 `a.owner` 选中）；`change` 里直接 POST `/admin/api/accounts/update {id, owner}`，成功重拉列表重画，失败把下拉解锁并弹提示。原来的「并入公共池」按钮与 `share` 分支一并删掉（下拉能表达同一件事）。
-- 服务端没改：`handleAdminAccountUpdate` 早就支持 `owner`，换池时会顺手收拾两个池的当前号（原池换下一个可用号，目标池没当前号就把它设成当前号）。
-- 本地验证：临时目录起 8871（`API_KEYS=testkey-alpha,testkey-beta`），造三个号（两个公共、一个 test…lpha 私有），headless Chrome 1424×900 截 Before（线上旧页 `/app/admin.html`）/ After（新页）同一份数据：After 每行都有下拉、私有行显示「test…lpha 的私有池」；Before 只有文字与「并入公共池」按钮。再用 CDP 实点下拉：「浏览器同步 2」改成 test…beta → 账号列表里变成「私有 test…bet(当前)」；「主号」改回公共 → 变「公共」（当前号仍是「浏览器同步」）。
-- 上线：镜像 `pg-relay:deploy-20261206-035902` = latest，回滚 `sha256:4a09c31b784996472514ad7d8385d3f3835b8bf876a6d8de693569268471dbe9`；`/app/admin.html` 80,837 字节 md5 `d0ecee6b970646cbcb17284e54d4224f`、`/app/server.js` 396,741 字节 md5 `b21654d31ee0b71303f9fd23433f4174`（这一版服务端没动）。
-- 线上核对：`/admin` 75,369 字符里 `data-pool=`、`select class="pool"` 各 1 处，「并入公共池」0 处；用一个「换池探针」假账号走了一遍 公共 → `pg_7…FY_N` 私有（`active=true`）→ 公共 → 删除，日志「后台修改 WAA 账号 标签=换池探针 停用=false 池=私有 pg_7…FY_N」/「池=公共」，三个真号保持原样；部署重启后 3 个执行器自动重连、模型清单各上报一次。
-## 上线（2026-12-06 06:17，失败调用救援做成三档开关）
-
-起因：救援一直无条件开着（reply 类工具调用参数里的正文并进 content、客户端没声明工具时把调用体当正文、`Malformed function call` 字符串里捞正文），偶尔会「多事」却关不掉，也看不见它有没有发生。这一版把它拆成三档开关并留痕。
-
-- 服务端：新增 `PG_FEATURES_PATH`（默认账号文件同目录 `features.json`），三档面板值 `salvageSettings = { reply, notools, malformed }`（`null` = 跟随环境变量），优先级 面板 → `PG_SALVAGE_REPLY` / `_NOTOOLS` / `_MALFORMED`（`on/1/true/yes` 与 `off/0/false/no`）→ 默认全开；`saveSalvageSettings()` 只写面板值（0600，`null` 原样保留，不把 env 的生效值固化进文件）。`replyShape()`（server.js:4966）每个 return 带 `salvageBranch`，关掉哪一档就跳过哪一档的改写：reply 关 → 调用原样回 `tool_calls`；notools 关 → 允许空正文；malformed 关 → 走 `malformedCallShape` 回 `tool_calls`。
-- 可见：非流式加响应头 `x-pg-salvaged: <分支>`；流式加 SSE 注释帧 `: x-pg-salvaged <分支>`；日志「失败调用救援 分支=… name=… chars=… model=…」；请求页多一列「救援」（reply / notools / malformed，空为 `-`）与汇总「· 救援 N」，每条请求带 `salvage`、统计桶带 `salvaged`。
-- 接口：`GET /admin/api/features`（面板值 / effective / source / file / env），`POST /admin/api/features`（`{ salvage: { reply, notools, malformed } }`，值只能是 true / false / null，其它 400 `features_invalid`，存盘即刻生效）；`config.limits` 加 `salvage` / `salvageSource` / `featuresFile`，`overview.upstream.salvage` 是 `{ effective, source, recent }`。
-- 面板：配置页「失败调用救援」三行勾选框 + 生效/来源/文件 + 保存（`#fs-reply` / `#fs-notools` / `#fs-malformed` / `#btn-fs-save`）。
-- 顺手修的真 bug：真流式的 `dispatch` 漏了 `route: requestMode`（server.js:8458），`/page/v1` 带 `stream:true` 会被派到 WAA（日志 `WAA 直连失败 … 503 WAA 模式还没有账号`）；已补，`/page/v1` 流式现在走执行器。
-- 本地验证（临时 8867 + 假执行器，回包按内部 protobuf-JSON 数组形状造：内容节点 `["parts","model"]`、文本 part `[null,"文本"]`、调用 part `[null,null,null,[name,args,"call_1001"]]`）：plain 200 content「你好呀」无头；reply 200 头 `reply`、content「回复正文」、无 `tool_calls`；混合「开场一句」+ 参数合并；notools 200 头 `notools`、content「天气」；reply 关 + 带 tools → 200 无头、`content:null`、`tool_calls` 回 `soliumbra_reply{…}`；malformed 开 → 头 `malformed`、content「救援正文」，关 → `tool_calls`；`features.json` 落成 `{ "salvage": { "reply": false, "notools": null, "malformed": null } }`；env 兜底单独起 8868（`PG_SALVAGE_REPLY=off` / `NOTOOLS=on` / `MALFORMED=0`，无 features.json）→ `source=env`、effective 关/开/关、文件未被创建；真流式 200、注释帧 `x-pg-salvaged reply` 命中、frames=4；请求页「救援」列与汇总「救援 6」、`stats.salvaged` 一致；非法值 400 `features_invalid`、`PUT` 405。Before/After（同一实例同一份假数据，1424×900）：Before 配置页只有「续期 → 超时」，After 多出「失败调用救援」三行勾选与保存；请求页 After 多出「救援」列。
-- 上线：镜像 `pg-relay:deploy-20261206-061719` = latest，回滚 `sha256:ebbf767d4396d5ad864334d9922c0c1a26bf0ea0301944efbdbfb37460798d0e`；`/app/server.js` 404,834 字节 md5 `0a8c2a90e3de9b1c1a2b14c036c3d46d`、`/app/admin.html` 84,147 字节 md5 `334244012e9dba55ec82a7ae60541ae9`（与本地一致）。
-- 线上核对：`GET /admin/api/features` → 三档面板值全 `null`、`effective` 全 `true`、`source=default`、`file=features.json`、`env` 全 `null`；`config.limits.salvage` 同上；`overview.upstream.salvage.recent=0`、执行器 3 个在线；`/admin` 78,373 字节含 `fs-reply`；非法值 400 `features_invalid`、`PUT` 405；真打 `/v1/chat/completions` `gemini-4-hydrogen` → 200、content「好」、无 `x-pg-salvaged`（这次没触发救援）；部署后三个执行器重连并各上报模型清单（87 / 86 / 86，merged 87），三条浏览器 Cookie 自动同步照常（`标签=浏览器同步 池=公共`、`浏览器同步 2/3 池=私有（保留原归属）`）。
-- 已知边界：`features.json` 不存在时 `loadSalvageSettings()` 静默按默认全开（那行「失败调用救援已加载」只在文件存在时打），要确认生效值看面板「来源」或 `GET /admin/api/features`；notools 关掉后客户端不带工具的请求可能回 200 空正文；reply 关掉后 Discord 侧走 `src/core/chat/reply-tool.ts` 的 `story_reply` 解析那条路。

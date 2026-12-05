@@ -30,7 +30,6 @@ out/relay/*
 !out/relay/panel.html
 !out/relay/deploy.sh
 !out/relay/admin-console.md
-!out/relay/add-account-guide.md
 
 # 本地保存的 Cloudflare API token，绝不入库（cf.token 是 2026-10-27 roll 之后的新值）
 cf-token.bak
@@ -50,8 +49,3 @@ rclone-v*/
 # 本机一次性抓取/拆分产物，绝不入库
 tmp_*
 wb_parts/
-tools/pg-chrome-ext.build/
-
-# 本机 Google OAuth 客户端凭据与一次性探针脚本（等同密码），绝不入库
-client_secret_*.json
-.tmp-*
