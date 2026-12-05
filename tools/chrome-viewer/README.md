@@ -45,5 +45,5 @@
 ## 关掉 / 停用 / 删除
 
 - 隧道和 node viewer.cjs 直接 Ctrl+C
-- 暂时不采集、不保活某台：在服务器上 `touch /home/pguser/.chrome-profile-N.off`
-- 彻底删掉第 N 台：`docker rm -f pg-executor-chrome-N && rm -rf /home/pguser/.chrome-profile-N /home/pguser/.chrome-profile-N.off`
+- 暂时不采集、不保活某台：在服务器上 `touch ~/.chrome-profile-N.off`
+- 彻底删掉第 N 台：`docker rm -f pg-executor-chrome-N && rm -rf ~/.chrome-profile-N ~/.chrome-profile-N.off`

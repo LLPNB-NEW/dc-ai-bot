@@ -1,8 +1,8 @@
 #!/bin/sh
 # 在服务器上拼出内置扩展目录：仓库里的模板 + 服务器上的用户脚本 + 公池 Key。
 # 用法：make.sh [模板目录] [输出目录] [用户脚本]
-#   SRC 默认 /home/pguser/pg-executor/pg-chrome-ext-src（仓库 tools/pg-chrome-ext 拷过去）
-#   OUT 默认 /home/pguser/pg-executor/pg-chrome-ext
+#   SRC 默认 $HOME/pg-executor/pg-chrome-ext-src（仓库 tools/pg-chrome-ext 拷过去）
+#   OUT 默认 $HOME/pg-executor/pg-chrome-ext
 #   Key 从 relay 容器的 /data/api-keys.json 读（publicPool.key），只写进 OUT/seed.js（0600）
 # 容器里的 Chrome 以 uid 1000(node) 跑，所以 OUT 归 1000:1000、目录 700、seed.js 600。
 #
@@ -12,9 +12,9 @@
 # 所以这里直接让扩展把它注入主世界（manifest 的 world: MAIN），并把文件末尾的
 # `})();` 改成 `})(true);`，告诉脚本「你已经在主世界了，跳过 nonce 那套引导」。
 set -eu
-SRC="${1:-/home/pguser/pg-executor/pg-chrome-ext-src}"
-OUT="${2:-/home/pguser/pg-executor/pg-chrome-ext}"
-US="${3:-/home/pguser/pg-relay/playground-executor.user.js}"
+SRC="${1:-$HOME/pg-executor/pg-chrome-ext-src}"
+OUT="${2:-$HOME/pg-executor/pg-chrome-ext}"
+US="${3:-$HOME/pg-relay/playground-executor.user.js}"
 KEY=$(docker exec pg-relay node -e '
 const fs = require("fs");
 try {
