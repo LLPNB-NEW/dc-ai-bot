@@ -18,8 +18,8 @@ Chrome 账号、profile 重建也不丢。
 | `manifest.json` | MV3 扩展，两组 content script：`seed.js` 在隔离世界写 localStorage；`shim.js + userscript-main.js` 在**主世界**跑执行器 |
 | `seed.js` | 模板：把「反代 API Key + 记住 Key」写进 localStorage，脚本加载完就自动连（**make.sh 用服务器上的公池 Key 填进占位符**） |
 | `shim.js` | 补用户脚本用到的 `GM_info` / `GM_registerMenuCommand` / `GM_cookie`（后者只报错，读 HttpOnly 需要 Tampermonkey Beta） |
-| `userscript-main.js` | make.sh 从 `~/pg-relay/playground-executor.user.js` 生成：内容不变，只把文件末尾的 `})();` 改成 `})(true);`，告诉脚本「你已经在主世界，跳过 nonce 引导」（不进仓库） |
-| `make.sh` | 在服务器上拼装上面这些，输出到 `~/pg-executor/pg-chrome-ext`（0700 目录、seed.js 0600） |
+| `userscript-main.js` | make.sh 从 `/home/pguser/pg-relay/playground-executor.user.js` 生成：内容不变，只把文件末尾的 `})();` 改成 `})(true);`，告诉脚本「你已经在主世界，跳过 nonce 引导」（不进仓库） |
+| `make.sh` | 在服务器上拼装上面这些，输出到 `/home/pguser/pg-executor/pg-chrome-ext`（0700 目录、seed.js 0600） |
 
 仓库里没有 Key：`seed.js` 里只有 `__PG_API_KEY__` 占位符，真值只在服务器上生成。
 
@@ -47,12 +47,12 @@ This document requires 'TrustedScript' assignment.
 CfT：
 
 ```bash
-# 服务器上已经有：~/chrome-cft（158.0.8127.107，解压自 chrome-linux64.zip）
-ls ~/chrome-cft/chrome-linux64/chrome
+# 服务器上已经有：/home/pguser/chrome-cft（158.0.8127.107，解压自 chrome-linux64.zip）
+ls /home/pguser/chrome-cft/chrome-linux64/chrome
 ```
 
 `pg-chrome-start.sh` 的 `CHROME_DIR` 已指向这里（第 1 台仍用 `start-chrome.sh` +
-`~/chrome-stable/opt/google/chrome`，它靠 Tampermonkey，不需要这个 flag）。
+`/home/pguser/chrome-stable/opt/google/chrome`，它靠 Tampermonkey，不需要这个 flag）。
 zip 解压后要补执行位：`zipfile.extractall` 不还原权限，直接跑会报
 `error while loading shared libraries`（其实是 `Permission denied` 的更早一层误报）。
 
@@ -60,9 +60,9 @@ zip 解压后要补执行位：`zipfile.extractall` 不还原权限，直接跑�
 
 ```bash
 # 1. 把仓库这份模板放到服务器
-scp -r tools/pg-chrome-ext pguser@服务器:~/pg-executor/pg-chrome-ext-src
+scp -r tools/pg-chrome-ext pguser@服务器:/home/pguser/pg-executor/pg-chrome-ext-src
 # 2. 拼装（自动从 relay 的公池 Key 填 seed.js）
-bash ~/pg-executor/pg-chrome-ext-src/make.sh
+bash /home/pguser/pg-executor/pg-chrome-ext-src/make.sh
 ```
 
 输出目录属主是 uid 1000（容器里的 node），所以**不要直接让 pguser 覆盖它**：make.sh 默认写到
@@ -70,8 +70,8 @@ bash ~/pg-executor/pg-chrome-ext-src/make.sh
 `pg-chrome-ext.build`，再用 root 容器换名并 chown：
 
 ```bash
-sh .../make.sh .../pg-chrome-ext-src ~/pg-executor/pg-chrome-ext.build
-docker run --rm -u 0 -v ~/pg-executor:/w pg-executor-chrome:vnc sh -c \
+sh .../make.sh .../pg-chrome-ext-src /home/pguser/pg-executor/pg-chrome-ext.build
+docker run --rm -u 0 -v /home/pguser/pg-executor:/w pg-executor-chrome:vnc sh -c \
   'rm -rf /w/pg-chrome-ext && mv /w/pg-chrome-ext.build /w/pg-chrome-ext && \
    chown -R 1000:1000 /w/pg-chrome-ext && chmod 700 /w/pg-chrome-ext && chmod 600 /w/pg-chrome-ext/seed.js'
 ```
@@ -80,7 +80,7 @@ docker run --rm -u 0 -v ~/pg-executor:/w pg-executor-chrome:vnc sh -c \
 `PG_EXT=/ext/pg-exec`，`chrome-inner.sh` 加上 `--load-extension=$PG_EXT`。之后重建容器生效：
 
 ```bash
-bash ~/pg-executor/pg-chrome-start.sh 3 --force
+bash /home/pguser/pg-executor/pg-chrome-start.sh 3 --force
 ```
 
 验证：
