@@ -69,6 +69,23 @@ npm run build:web && npx wrangler deploy
 部署完把 `https://<worker>.workers.dev/interactions` 填进 Interactions Endpoint URL。
 自托管（Ubuntu + Node + Docker + Caddy）见 `docs/hosting.md`。
 
+## 反代（relay）
+
+`out/relay/` 是另一个可单独部署的服务：把 AI Studio 这条链包成 OpenAI 兼容接口，一个进程、两个入口。
+
+- `/v1*`、`/v1beta*` —— WAA 直连（签名器 + Cookie 池，不经浏览器）。
+- `/page/v1*`、`/page/v1beta*` —— 转发给浏览器执行器，用户脚本连 `ws://<host>/api/playground/ws`。
+
+两条腿按路径分开、互不兜底；后台在 `/admin`，用户面板在 `/panel`。`server.js` 只用 Node 内置模块，没有依赖要装。
+
+```bash
+RELAY_HOST=user@your-host bash out/relay/deploy.sh   # 上传 → 备份 → 重建镜像 → 重启 → 自检
+```
+
+`RELAY_DIR` 默认 `/srv/pg-relay`，`--reset-password` 会重置后台口令；目标机器要有 Docker 与 docker compose。
+运行时数据都在容器的 `/data`（Cookie 池、`api-keys.json`、`admin-auth.json`、`alerts.json`、`keepalive.json`，0600）。
+接口与运维细节见 `out/relay/admin-console.md`。
+
 ## 脚本
 
 | 命令 | 作用 |
@@ -90,6 +107,7 @@ src/core/              提示词与路由解析、记忆窗口、供应商适配
 web/                   后台前端（React + Vite）
 migrations/            D1 迁移
 test/                  单测与 e2e 冒烟
+out/relay/             反向代理：server.js / admin.html / panel.html / deploy.sh
 ```
 
 ## 文档
@@ -97,5 +115,6 @@ test/                  单测与 e2e 冒烟
 - `docs/architecture.md` —— 契约与模块归属（改代码前先看）
 - `docs/operations.md` —— 部署 / 回滚 / 轮换 / 排障 / 已知限制
 - `docs/hosting.md` —— 自托管运行手册
+- `out/relay/admin-console.md` —— 反代的接口、页面、保活与上线记录
 
 常见故障：Discord 401（公钥或路径不对）、`NO_ROUTE_CONFIGURED`（没配路由）、`NO_KEY_FOR_PROVIDER`（路由里的 provider 没有可用密钥）。
