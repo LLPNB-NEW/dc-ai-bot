@@ -49,3 +49,7 @@ rclone-v*/
 # 本机一次性抓取/拆分产物，绝不入库
 tmp_*
 wb_parts/
+
+# 本机 Google OAuth 客户端凭据与一次性探针脚本（等同密码），绝不入库
+client_secret_*.json
+.tmp-*
